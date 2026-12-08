@@ -105,8 +105,8 @@ denas txn update TXN_ID [--date DATE] [LINES [--cleared ACCOUNT]...]
 denas txn clear TXN_ID [--account ACCOUNT] [--undo] [--if-version N]
 denas txn delete TXN_ID [--if-version N]
 
-denas rule create --name NAME --rrule RRULE --start DATE LINES
-                  [--payee TEXT] [--memo TEXT] [--tag TAG]...
+denas rule create --name NAME --rrule RRULE --start DATE [--end DATE | --count N]
+                  LINES [--payee TEXT] [--memo TEXT] [--tag TAG]...
 denas rule get RULE_ID
 denas rule list [--status STATUS]
 denas rule update RULE_ID --name NAME [--if-version N]
@@ -122,12 +122,19 @@ denas invoke OPERATION [--params JSON | --params-file PATH]
   by `--balance ACCOUNT` for the line that makes it balance, or else
   `--lines-file PATH` (`-` for stdin) holding a JSON list of lines.
 - **Accounts** are named by path, like `Expenses:Groceries:Costco`, in any
-  case, or by id. Transactions and Rules are named by id.
+  case, or by id. Responses give both, down to each Transaction and Rule
+  line, except a dump, which names Accounts by id. Transactions and Rules
+  are named by id.
+- **Recurring Rules** take only the repeat pattern in `--rrule`, e.g.
+  `FREQ=MONTHLY;BYMONTHDAY=15`; end one with `--end DATE` (inclusive) or
+  `--count N`, or leave it open.
 - **Amounts** are whole numbers of the Ledger's smallest unit, so with two
   decimals `8000` is 80.00, in the Account's natural sign.
 - **Lists** return `{"items": [...], "cursor": ...}`. Pass `--cursor` back
   for the next page, set the page size with `--limit` (1-100), or use
-  `--all` for every page. `account list` is always one page.
+  `--all` for every page. `account list` is always one page. A
+  `rule list --status` page can hold fewer items than `--limit`, even none,
+  and still return a cursor.
 - **Long text** can come from a file with `--memo-file PATH` or
   `--description-file PATH`, or from stdin with `-`.
 - **`--if-version N`** makes a write fail with `DDBVersionConflictError` if

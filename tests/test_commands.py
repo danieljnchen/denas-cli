@@ -158,45 +158,14 @@ def test_account_get(call):
         "get_account", {"ledger_id": "home", "account": "Expenses:Groceries"})
 
 
-TREE = [
-    {"path": "Assets", "status": "OPEN"},
-    {"path": "Assets:Checking", "status": "OPEN"},
-    {"path": "Assets:Checking:Joint", "status": "CLOSED"},
-    {"path": "Assets:CheckingOld", "status": "CLOSED"},
-    {"path": "Expenses", "status": "OPEN"},
-]
+def test_account_list(call):
+    assert call("account", "list") == ("list_accounts", {"ledger_id": "home"})
 
 
-def test_account_list_is_one_page(calls):
-    code, out, sent = calls(["account", "list"], [page(TREE)])
-    assert code == cli.EXIT_OK
-    assert out == ok({"items": TREE, "cursor": None})
-    assert sent == [("list_accounts", {"ledger_id": "home"})]
-
-
-def test_account_list_by_status(calls):
-    _, out, _ = calls(["account", "list", "--status", "CLOSED"], [page(TREE)])
-    assert [item["path"] for item in out["data"]["items"]] == [
-        "Assets:Checking:Joint", "Assets:CheckingOld"]
-
-
-def test_account_list_subtree(calls):
-    # By id, so the path to filter on comes from the Account; a sibling whose
-    # name merely starts the same is not beneath it.
-    _, out, sent = calls(["account", "list", CHECKING],
-                         [account(CHECKING, "ASSET", "Assets:Checking"), page(TREE)])
-    assert [item["path"] for item in out["data"]["items"]] == [
-        "Assets:Checking", "Assets:Checking:Joint"]
-    assert sent == [("get_account", {"ledger_id": "home", "account": CHECKING}),
-                    ("list_accounts", {"ledger_id": "home"})]
-
-
-def test_account_list_subtree_that_does_not_exist(calls):
-    code, out, sent = calls(["account", "list", "Assets:Nope"],
-                            [failed("DDBMissingError")])
-    assert code == cli.EXIT_REJECTED
-    assert out["error"]["type"] == "DDBMissingError"
-    assert len(sent) == 1
+def test_account_list_subtree_and_status(call):
+    assert call("account", "list", "Assets:Checking", "--status", "CLOSED") == (
+        "list_accounts", {"ledger_id": "home", "account": "Assets:Checking",
+                          "status": "CLOSED"})
 
 
 def test_account_list_takes_no_paging(usage_error):
@@ -537,14 +506,22 @@ def test_txn_update_moves_a_purchase_to_the_right_card(calls):
 
 def txn(version=3, cleared=False):
     return ok({"txn_id": TXN, "version": version, "lines": [
-        {"account_id": GROCERIES, "amount": 8000, "cleared": cleared},
-        {"account_id": VISA, "amount": 8000, "cleared": cleared}]})
+        {"account_id": GROCERIES, "path": "Expenses:Groceries", "amount": 8000,
+         "cleared": cleared},
+        {"account_id": VISA, "path": "Liabilities:Visa", "amount": 8000,
+         "cleared": cleared}]})
+
+
+def test_txn_get_shows_line_paths_as_returned(calls):
+    _, out, _ = calls(["txn", "get", TXN], [txn()])
+    assert out == txn()
 
 
 def test_txn_clear_every_line(calls):
     code, out, sent = calls(["txn", "clear", TXN], [txn(), ok({"version": 4})])
     assert code == cli.EXIT_OK
     assert out == ok({"version": 4})
+    # Each line's path is left out of the write: denas-base refuses it.
     assert sent == [
         ("get_transaction", {"ledger_id": "home", "txn_id": TXN}),
         ("edit_transaction", {"ledger_id": "home", "txn_id": TXN, "creator": "alice",
@@ -615,6 +592,10 @@ def test_txn_delete(call):
 
 # denas rule
 
+RESULT = {"rule": {"rule_id": RULE}, "txn_ids": ["a", "b"], "error": None,
+          "more_due": False, "contended": False}
+
+
 def test_rule_create(calls):
     code, out, sent = calls(
         ["rule", "create", "--name", "Visa payment", "--rrule",
@@ -622,11 +603,10 @@ def test_rule_create(calls):
          "--line", "Liabilities:Visa=-50000", "--balance", "Assets:Checking",
          "--payee", "Visa", "--memo", "Autopay", "--tag", "card"],
         [account(VISA, "LIABILITY"), account(CHECKING, "ASSET"),
-         ok({"rule": {"rule_id": RULE}, "txn_ids": ["a", "b"], "error": None,
-             "more_due": False, "contended": False})])
+         ok(RESULT)])
     assert code == cli.EXIT_OK
-    assert out["data"]["num_created"] == 2
-    assert out["data"]["rule"] == {"rule_id": RULE}
+    # Printed as returned.
+    assert out == ok(RESULT)
     assert sent[-1] == ("create_rule", {
         "ledger_id": "home", "name": "Visa payment",
         "rrule": "FREQ=MONTHLY;BYMONTHDAY=15", "start_date": "2026-12-15",
@@ -635,28 +615,30 @@ def test_rule_create(calls):
                   {"account": CHECKING, "amount": -50000}]})
 
 
-@pytest.mark.parametrize(("rrule", "expected"), [
-    ("FREQ=WEEKLY;INTERVAL=2;BYDAY=FR;COUNT=12",
-     {"rrule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR", "count": 12}),
-    ("FREQ=MONTHLY;UNTIL=20271231;BYMONTHDAY=1",
-     {"rrule": "FREQ=MONTHLY;BYMONTHDAY=1", "end_date": "2027-12-31"}),
-    ("FREQ=DAILY;until=20271231T235959Z",
-     {"rrule": "FREQ=DAILY", "end_date": "2027-12-31"}),
-    ("FREQ=DAILY;UNTIL=2027-12-31", {"rrule": "FREQ=DAILY", "end_date": "2027-12-31"}),
+RULE_ARGS = ["rule", "create", "--name", "R", "--start", "2026-12-01",
+             "--line", "A:B=1", "--line", "C:D=1"]
+
+
+@pytest.mark.parametrize(("extra", "expected"), [
+    (["--end", "2027-12-31"], {"end_date": "2027-12-31"}),
+    (["--count", "12"], {"count": 12}),
+    ([], {}),
 ])
-def test_rule_create_moves_the_end_out_of_the_rrule(call, rrule, expected):
-    _, params = call("rule", "create", "--name", "R", "--rrule", rrule, "--start",
-                     "2026-12-01", "--line", "A:B=1", "--line", "C:D=1")
-    assert {key: params[key] for key in expected} == expected
-    assert not {"count", "end_date"} - set(expected) & set(params)
+def test_rule_create_end(call, extra, expected):
+    _, params = call(*RULE_ARGS, "--rrule", "FREQ=WEEKLY;BYDAY=FR", *extra)
+    assert {key: params[key] for key in ("end_date", "count") if key in params} == expected
 
 
-@pytest.mark.parametrize("rrule", ["FREQ=DAILY;COUNT=2;UNTIL=20271231",
-                                   "FREQ=DAILY;COUNT=0", "FREQ=DAILY;COUNT=x",
-                                   "FREQ=DAILY;UNTIL=soon"])
-def test_rule_create_rejects_a_malformed_end(usage_error, rrule):
-    usage_error("rule", "create", "--name", "R", "--rrule", rrule, "--start",
-                "2026-12-01", "--line", "A:B=1", "--line", "C:D=1")
+def test_rule_create_end_and_count_are_exclusive(usage_error):
+    usage_error(*RULE_ARGS, "--rrule", "FREQ=DAILY", "--end", "2027-12-31",
+                "--count", "2")
+
+
+def test_rule_create_sends_the_rrule_as_given(call):
+    # UNTIL, COUNT and DTSTART in the RRULE are denas-base's to refuse.
+    _, params = call(*RULE_ARGS, "--rrule", "FREQ=DAILY;COUNT=2")
+    assert params["rrule"] == "FREQ=DAILY;COUNT=2"
+    assert "count" not in params
 
 
 def test_rule_create_takes_no_cleared_or_review_flag(usage_error):
@@ -686,10 +668,9 @@ def test_rule_get_and_update_and_end(call):
 
 
 def test_rule_retry(calls):
-    _, out, sent = calls(["rule", "retry", RULE],
-                         [ok({"rule": {}, "txn_ids": ["a"], "error": "closed"})])
-    assert out["data"]["num_created"] == 1
-    assert out["data"]["error"] == "closed"
+    result = {"rule": {}, "txn_ids": ["a"], "error": "closed", "more_due": False}
+    _, out, sent = calls(["rule", "retry", RULE], [ok(result)])
+    assert out == ok(result)
     assert sent == [("retry_rule", {"ledger_id": "home", "rule_id": RULE,
                                     "creator": "alice"})]
 
@@ -699,20 +680,17 @@ def test_rule_list(call):
         "list_rules", {"ledger_id": "home", "limit": 5})
 
 
-RULES = [{"rule_id": "1", "status": "ACTIVE"}, {"rule_id": "2", "status": "FAILED"},
-         {"rule_id": "3", "status": "ENDED"}]
-
-
-def test_rule_list_by_status_keeps_the_cursor(calls):
-    _, out, _ = calls(["rule", "list", "--status", "FAILED"], [page(RULES, "c1")])
-    assert out == ok({"items": [RULES[1]], "cursor": "c1"})
+def test_rule_list_by_status(call):
+    assert call("rule", "list", "--status", "FAILED", "--cursor", "c1") == (
+        "list_rules", {"ledger_id": "home", "status": "FAILED", "cursor": "c1"})
 
 
 def test_rule_list_by_status_across_every_page(calls):
+    # A filtered page can be empty and still have a cursor.
     _, out, sent = calls(["rule", "list", "--status", "ACTIVE", "--all"],
-                         [page(RULES[:2], "c1"), page(RULES[2:] + RULES[:1])])
-    assert out == ok({"items": [RULES[0], RULES[0]], "cursor": None})
-    assert len(sent) == 2
+                         [page([], "c1"), page([{"rule_id": "1"}])])
+    assert out == ok({"items": [{"rule_id": "1"}], "cursor": None})
+    assert [params.get("cursor") for _, params in sent] == [None, "c1"]
 
 
 # denas dump

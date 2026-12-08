@@ -2,13 +2,12 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Turning a command line into a Transaction's lines, and an RRULE into a
-schedule. Pure functions: nothing here sends anything.
+"""Turning a command line into a Transaction's lines. Pure functions:
+nothing here sends anything.
 
 The accounting rules themselves are denas-base's to enforce. What lives here
 is only what the CLI must work out before it can send a request at all: the
-amount `--balance` stands for, which lines `--cleared` marks, and the end of
-a schedule written into its RRULE.
+amount `--balance` stands for, and which lines `--cleared` marks.
 """
 
 import json
@@ -131,39 +130,3 @@ def is_account(data):
     return (isinstance(data, dict) and isinstance(data.get("account_id"), str)
             and data.get("account_type") in EQUATION_SIGNS)
 
-
-# RRULEs
-
-_UNTIL = re.compile(r"([0-9]{4})-?([0-9]{2})-?([0-9]{2})(T[0-9]{6}Z?)?")
-
-
-def split_rrule(rrule):
-    """Take COUNT and UNTIL out of an RRULE.
-
-    The user docs have a schedule end with UNTIL or COUNT, as RFC 5545
-    writes it. denas-base keeps them beside the RRULE instead, as end_date
-    and count, so they are moved there.
-
-    Returns:
-        tuple: (rrule without them, end_date or None, count or None)
-
-    Raises:
-        LinesError: if UNTIL or COUNT is malformed, or both are given
-    """
-    kept, end_date, count = [], None, None
-    for part in rrule.split(";"):
-        key, sep, value = part.partition("=")
-        name = key.strip().upper()
-        if sep and name == "UNTIL":
-            if not (match := _UNTIL.fullmatch(value.strip())):
-                raise LinesError(f"UNTIL={value} is not a date like 20271231")
-            end_date = "-".join(match.group(1, 2, 3))
-        elif sep and name == "COUNT":
-            if not value.strip().isdigit() or int(value) < 1:
-                raise LinesError(f"COUNT={value} is not a positive number")
-            count = int(value)
-        else:
-            kept.append(part)
-    if end_date is not None and count is not None:
-        raise LinesError("An RRULE can end with UNTIL or COUNT, not both")
-    return ";".join(kept), end_date, count

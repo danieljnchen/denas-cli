@@ -10,8 +10,8 @@ It is not yet a copy. denas-services had no operations file when this CLI
 was written, so this one was written here, from:
 
 ```
-denas-base  src/denas_base/  @ b6d7bb9 (main)
-denas-docs  architecture/cli/, user_docs/usage.md  @ a0677bc (main)
+denas-base  src/denas_base/  @ 74679b2 (main, 0.0.2)
+denas-docs  architecture/cli/, user_docs/usage.md  @ 2d22d4f (main)
 ```
 
 so the two sides can be cross-checked. The header of `operations.yaml`

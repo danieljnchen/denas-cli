@@ -89,17 +89,17 @@ CASES = {
     ("txn", "clear"): ([*LEDGER, *WHO, TXN], [*LEDGER, *WHO, TXN, "--account", "Liabilities:Visa",
                                         "--undo", "--if-version", "2"]),
     ("txn", "delete"): ([*LEDGER, *WHO, TXN], [*LEDGER, *WHO, TXN, "--if-version", "2"]),
-    # A schedule ends with COUNT or UNTIL, never both: one case for each.
+    # A schedule ends with --end or --count, never both: one case for each.
+    ("rule", "create", "--end"): (
+        [*LEDGER, *WHO, "--name", "R", "--rrule", "FREQ=MONTHLY", "--start", "2026-12-15",
+         *LINES],
+        [*LEDGER, *WHO, "--name", "R", "--rrule", "FREQ=MONTHLY", "--start", "2026-12-15",
+         "--end", "2027-12-31", *BALANCED, *TXN_FIELDS]),
     ("rule", "create", "--count"): (
         [*LEDGER, *WHO, "--name", "R", "--rrule", "FREQ=MONTHLY", "--start", "2026-12-15",
          *LINES],
-        [*LEDGER, *WHO, "--name", "R", "--rrule", "FREQ=MONTHLY;COUNT=12", "--start",
-         "2026-12-15", *BALANCED, *TXN_FIELDS]),
-    ("rule", "create", "--until"): (
         [*LEDGER, *WHO, "--name", "R", "--rrule", "FREQ=MONTHLY", "--start", "2026-12-15",
-         *LINES],
-        [*LEDGER, *WHO, "--name", "R", "--rrule", "FREQ=MONTHLY;UNTIL=20271231", "--start",
-         "2026-12-15", *BALANCED, *TXN_FIELDS]),
+         "--count", "12", *BALANCED, *TXN_FIELDS]),
     ("rule", "get"): ([*LEDGER, RULE], [*LEDGER, RULE]),
     ("rule", "list"): (LEDGER, [*LEDGER, "--status", "FAILED", *PAGING]),
     ("rule", "update"): ([*LEDGER, RULE, "--name", "N"],
@@ -148,7 +148,7 @@ def canned(request):
     """A response that lets a command get to its next leg, shaped as the
     contract says that operation's response is."""
     entry = OPERATIONS[request.operation]
-    if entry.get("paginated") or entry.get("items"):
+    if entry.get("paginated") or entry.get("listing"):
         return {"ok": True, "data": {"items": [], "cursor": None}}
     if names := entry.get("returns"):
         return {"ok": True, "data": dict.fromkeys(names)}

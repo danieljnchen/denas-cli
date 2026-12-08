@@ -8,7 +8,7 @@
 # arguments, by the same names. Operations marked paginated: true return
 # (items, cursor) and are shaped into {"items", "cursor"}. Operations carrying
 # returns: [a, b] return a tuple of that many values and are shaped into
-# {"a", "b"}. Operations marked items: true return a plain list and are
+# {"a", "b"}. Operations marked listing: true return a plain list and are
 # shaped into {"items": [...], "cursor": null}, so every list on the wire
 # has one shape. An operation has at most one of the three markers.
 #
@@ -120,13 +120,16 @@ operations:
         account: *account
 
   - method: list_accounts
-    items: true
+    listing: true
     schema:
       type: object
       additionalProperties: false
       required: [ledger_id]
       properties:
         ledger_id: *ledger_id
+        # Only this Account and its descendants.
+        account: *account
+        status: {type: string, enum: [OPEN, CLOSED]}
 
   - method: create_account
     schema:
@@ -220,7 +223,7 @@ operations:
         txn_id: {type: string}
 
   - method: get_transaction_history
-    items: true
+    listing: true
     schema: *txn_read
 
   - method: list_transactions
@@ -319,6 +322,7 @@ operations:
       required: [ledger_id]
       properties:
         ledger_id: *ledger_id
+        status: {type: string, enum: [ACTIVE, FAILED, ENDED]}
         limit: *limit
         cursor: *cursor
 

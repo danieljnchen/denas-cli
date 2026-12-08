@@ -19,8 +19,6 @@ runs. Some send several and still print one document at the end:
 * --balance and --cleared read the Accounts their lines name first, since
   the balancing amount depends on each Account's type and a cleared line is
   matched by Account, whether it was named by path or id;
-* `account list ACCOUNT` reads the Account, then the tree, and keeps its
-  subtree;
 * `account update` with both --name and --description renames, then sets
   the description;
 * `txn get --history` reads the Transaction, then its history;
@@ -48,7 +46,6 @@ from denas_cli.lines import (
     is_account,
     parse_line,
     parse_lines_file,
-    split_rrule,
 )
 
 EXIT_OK = 0
@@ -571,28 +568,11 @@ def build_account_create(args):
 
 def build_account_list(args):
     params = {"ledger_id": default_ledger(args)}
-    return account_list(params, args.account, args.status)
-
-
-def account_list(params, root, status):
-    """The tree, or one subtree of it, as one page."""
-    prefix = None
-    if root is not None:
-        account = yield from fetch(Request("get_account", {**params, "account": root}))
-        if not isinstance(account, dict) or not isinstance(account.get("path"), str):
-            raise malformed("get_account", "an Account with its path")
-        prefix = account["path"]
-    data = yield from fetch(Request("list_accounts", params))
-    if not is_page(data):
-        raise malformed("list_accounts", "a page of items")
-    items = [item for item in data["items"]
-             if (status is None or item.get("status") == status)
-             and (prefix is None or in_subtree(item.get("path"), prefix))]
-    return ok({"items": items, "cursor": None})
-
-
-def in_subtree(path, prefix):
-    return isinstance(path, str) and (path == prefix or path.startswith(prefix + ":"))
+    if args.account is not None:
+        params["account"] = args.account
+    if args.status is not None:
+        params["status"] = args.status
+    return Request("list_accounts", params)
 
 
 def build_account_update(args):
@@ -859,6 +839,9 @@ def txn_clear(params, *, account, cleared, creator, if_version):
                 line["account_id"] != account_id for line in txn["lines"]):
             return error(NO_MATCHING_LINE, f"Transaction {params['txn_id']} has "
                                            f"no line on {account}")
+        # Rebuilt from account_id, amount and cleared only: a line read back
+        # also carries its Account's path, which denas-base refuses on a
+        # write.
         lines = [{"account": line["account_id"], "amount": line["amount"],
                   "cleared": (cleared if account_id in (None, line["account_id"])
                               else line.get("cleared", False))}
@@ -899,16 +882,26 @@ def add_rule_commands(subparsers, common):
                     "schedule, dated each occurrence, with these lines, "
                     "uncleared. The lines are checked like a new "
                     "Transaction's. Occurrences already due are created "
-                    "straight away, at most 100 (reported in num_created); "
-                    "the daily run creates the rest. Its schedule and lines "
-                    "can't be changed: end it and create a new one.")
+                    "straight away, at most 100; the result has the Rule, "
+                    "the new Transactions' ids in txn_ids, more_due when the "
+                    "daily run will create the rest, and error when an "
+                    "occurrence couldn't be created (the Rule is then "
+                    "FAILED). Its schedule and lines can't be changed: end "
+                    "it and create a new one.")
     add_ledger(parser)
     parser.add_argument("--name", required=True)
     parser.add_argument("--rrule", required=True, metavar="RRULE",
-                        help="an RFC 5545 RRULE, e.g. FREQ=MONTHLY;BYMONTHDAY=15. "
-                             "End it with UNTIL or COUNT, or leave it open.")
+                        help="an RFC 5545 RRULE giving only the repeat "
+                             "pattern, e.g. FREQ=MONTHLY;BYMONTHDAY=15; no "
+                             "DTSTART, UNTIL or COUNT, which are --start, "
+                             "--end and --count")
     parser.add_argument("--start", required=True, metavar="DATE",
                         help="the first possible occurrence, YYYY-MM-DD")
+    end = parser.add_mutually_exclusive_group()
+    end.add_argument("--end", metavar="DATE",
+                     help="the last possible occurrence, YYYY-MM-DD, inclusive")
+    end.add_argument("--count", type=int, metavar="N",
+                     help="stop after N occurrences")
     add_lines(parser, required=True, cleared=False)
     add_txn_fields(parser, tags_help="a tag for each occurrence; repeat for each")
     add_creator(parser)
@@ -922,8 +915,10 @@ def add_rule_commands(subparsers, common):
     parser = verbs.add_parser(
         "list", parents=[common], help="list Rules, oldest first",
         description="List the Ledger's Rules, in the order they were "
-                    "created. A FAILED Rule has stopped; nothing else tells "
-                    "you, so check --status FAILED. With --status, a page "
+                    "created. A Rule that fails in the daily run stops as "
+                    "FAILED and nothing reports it, so check --status "
+                    "FAILED (rule create and rule retry report their own "
+                    "failures in error). With --status, a page "
                     "may hold fewer items than --limit, or none, and still "
                     "have a cursor.")
     add_ledger(parser)
@@ -946,15 +941,16 @@ def add_rule_commands(subparsers, common):
     parser = verbs.add_parser(
         "retry", parents=[common], help="retry a FAILED Rule",
         description="Make a FAILED Rule ACTIVE again and create every "
-                    "occurrence it missed, at most 100 now (reported in "
-                    "num_created); the daily run creates the rest. If one "
-                    "still can't be created, it fails again and says why.")
+                    "occurrence it missed, at most 100 now, listed in "
+                    "txn_ids; more_due says the daily run will create the "
+                    "rest. If one still can't be created, it fails again "
+                    "and says why in error.")
     add_ledger(parser)
     add_rule_ref(parser)
     add_version(parser)
     add_creator(parser)
-    parser.set_defaults(build=lambda args: catch_up(Request("retry_rule", versioned(
-        args, {**rule_params(args), "creator": default_creator(args)}))))
+    parser.set_defaults(build=lambda args: Request("retry_rule", versioned(
+        args, {**rule_params(args), "creator": default_creator(args)})))
 
     parser = verbs.add_parser(
         "end", parents=[common], help="end a Rule",
@@ -970,52 +966,24 @@ def add_rule_commands(subparsers, common):
 
 
 def build_rule_create(args):
-    try:
-        rrule, end_date, count = split_rrule(args.rrule)
-    except LinesError as exc:
-        raise UsageError(str(exc)) from exc
     params = {"ledger_id": default_ledger(args), "name": args.name,
-              "rrule": rrule, "start_date": args.start,
+              "rrule": args.rrule, "start_date": args.start,
               "creator": default_creator(args),
               **{k: v for k, v in txn_fields(args).items() if v is not None}}
-    if end_date is not None:
-        params["end_date"] = end_date
-    if count is not None:
-        params["count"] = count
+    if args.end is not None:
+        params["end_date"] = args.end
+    if args.count is not None:
+        params["count"] = args.count
     if args.tag:
         params["tags"] = args.tag
-    spec = line_spec(args)
-    return rule_create(params, spec)
-
-
-def rule_create(params, spec):
-    lines = yield from resolve_lines(params["ledger_id"], spec)
-    return (yield from catch_up(Request("create_rule", {**params, "lines": lines})))
-
-
-def catch_up(request):
-    """Send a create or retry, and say how many occurrences it created."""
-    envelope = yield request
-    data = envelope.get("data")
-    if envelope["ok"] and isinstance(data, dict) and isinstance(data.get("txn_ids"), list):
-        envelope = ok({**data, "num_created": len(data["txn_ids"])})
-    return envelope
+    return write_with_lines("create_rule", params, line_spec(args))
 
 
 def build_rule_list(args):
-    request = paged(args, "list_rules", {"ledger_id": default_ledger(args)})
-    if args.status is None:
-        return request
-    return rule_list(request, args.status)
-
-
-def rule_list(request, status):
-    data = yield from fetch(request)
-    if not is_page(data):
-        raise malformed("list_rules", "a page of items")
-    return ok({"items": [item for item in data["items"]
-                         if isinstance(item, dict) and item.get("status") == status],
-               "cursor": data["cursor"]})
+    params = {"ledger_id": default_ledger(args)}
+    if args.status is not None:
+        params["status"] = args.status
+    return paged(args, "list_rules", params)
 
 
 # denas dump
