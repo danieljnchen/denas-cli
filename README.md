@@ -169,9 +169,8 @@ uv run pytest
 Tests run against a stubbed Lambda client; nothing reaches AWS.
 `tests/test_contract.py` checks every subcommand against
 `tests/contract/operations.yaml`, a verbatim copy of denas-interface's
-operations;
-see [`tests/contract/README.md`](tests/contract/README.md) for where it
-comes from and how to refresh it.
+operations; see [`tests/contract/README.md`](tests/contract/README.md) for
+where it comes from and how to refresh it.
 
 Releases publish to PyPI when a `vX.Y.Z` tag matching `pyproject.toml`'s
 version is pushed.
