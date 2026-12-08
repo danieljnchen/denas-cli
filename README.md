@@ -168,7 +168,8 @@ uv run pytest
 
 Tests run against a stubbed Lambda client; nothing reaches AWS.
 `tests/test_contract.py` checks every subcommand against
-`tests/contract/operations.yaml`, the operations denas-interface accepts;
+`tests/contract/operations.yaml`, a verbatim copy of denas-interface's
+operations;
 see [`tests/contract/README.md`](tests/contract/README.md) for where it
 comes from and how to refresh it.
 

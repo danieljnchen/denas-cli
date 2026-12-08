@@ -109,11 +109,25 @@ CASES = {
     ("dump",): (LEDGER, [*LEDGER, "--since", "2026-12-01T00:00:00.000+00:00", *PAGING]),
 }
 
-# Operations with no subcommand of their own, reached through denas invoke,
-# which passes params through unchanged. None yet: every operation has a
-# subcommand. Kept so one added to the contract without a subcommand has a
-# place to be covered.
-RAW_CASES = {}
+# Params with no flag of their own, reached through denas invoke, which
+# passes params through unchanged: listing DELETED Accounts is what a dump is
+# for, and Plaid isn't in the first release. Covered the same way, so such a
+# param still has to be named here and still has to pass its schema.
+RAW_CASES = {
+    "list_accounts": (
+        {"ledger_id": "home"},
+        {"ledger_id": "home", "account": "Assets", "status": "DELETED",
+         "include_deleted": True}),
+    "create_transaction": (
+        {"ledger_id": "home", "txn_date": "2026-12-03", "creator": "alice",
+         "lines": [{"account": "Expenses:Groceries", "amount": 8000},
+                   {"account_id": ACCOUNT_ID, "amount": 8000}]},
+        {"ledger_id": "home", "txn_date": "2026-12-03", "creator": "alice",
+         "lines": [{"account": "Expenses:Groceries", "amount": 8000,
+                    "cleared": True}, {"account_id": ACCOUNT_ID, "amount": 8000}],
+         "source": "PLAID", "payee": "P", "memo": "M", "tags": ["t"],
+         "needs_review": True}),
+}
 
 # Takes any operation by design, so it has no schema of its own to meet.
 RAW_COMMANDS = {("invoke",)}

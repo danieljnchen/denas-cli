@@ -2,51 +2,81 @@
 #
 # SPDX-License-Identifier: MIT
 
-# operations lists what callers may invoke: each entry maps a DENASBase
-# method to the JSON Schema its params must satisfy, in the format of
-# pl8-interface's operations.yaml. Params are the method's keyword
-# arguments, by the same names. Operations marked paginated: true return
-# (items, cursor) and are shaped into {"items", "cursor"}. Operations carrying
-# returns: [a, b] return a tuple of that many values and are shaped into
-# {"a", "b"}. Operations marked listing: true return a plain list and are
-# shaped into {"items": [...], "cursor": null}, so every list on the wire
-# has one shape. An operation has at most one of the three markers.
+# The denas-interface contract: every operation a caller may invoke, its
+# params, and the shape of its result. denas-interface loads this file as its
+# allow-list, and denas-cli keeps a verbatim copy as its contract, so this
+# file stands on its own.
 #
-# An entity becomes its public dict wherever it appears in a result. A
-# result that is a msgspec Struct but not an entity (CatchUpResult,
-# HistoryEntry) is shaped field by field the same way.
+# Request:  {"operation": <method>, "params": {...}}   (params default {})
+# Success:  {"ok": true, "data": <result>}
+# Failure:  {"ok": false, "error": {"type": <exception class name>,
+#                                    "message": <text>}}
 #
-# Deliberately absent, and never to be invoked through denas-interface:
-# delete_ledger (operator only; see denas-docs ledger-deletion.md),
-# run_due_rules and catch_up_rule (the daily job), and the arguments only
-# DENAS itself or tests pass: create_transaction's source (Plaid is not in
-# the first release), list_accounts' include_deleted (a DELETED Account
-# appears only in a dump), and create_rule's and retry_rule's today and
-# catch_up_limit.
+# Each entry's method is a denas-base DENASBase method, and the operation's
+# name. Its params are the method's keyword arguments, 1:1, and must satisfy
+# schema; a param left out takes the method's default. The schemas check
+# shape only (types, required, no unknown params, and the enums below). Every
+# rule on values -- lengths, characters, dates, amounts, the accounting
+# equation -- is denas-base's and fails as DDBArgsError. The one exception is
+# limit's 1-100, the page size the docs promise callers.
 #
-# Other top-level keys hold shared schema fragments, referenced by anchor.
+# Error types: InvalidRequest (the envelope is malformed), UnknownOperation
+# (not listed here) and InvalidParams (params fail the schema) come from
+# denas-interface before anything reaches DENAS. Every other type is a
+# denas_base.errors class (DDBArgsError, DDBMissingError, ...).
+# DDBInternalError and DDBCorruptedError carry the message "Internal error".
+#
+# Results: an entity is its denas-base public_dict(), without the DynamoDB
+# key attributes (PK, SK, GSI1PK, ...); its "type" names its class. Enums are
+# strings. A Transaction's history is base64 gzipped JSON, as stored.
+# Transaction lines and Rule template lines carry the Account's current
+# "path" beside "account_id" (null if the Account is DELETED), except in
+# dump_ledger, which returns rows as stored.
+#
+# Result shape markers, at most one per entry:
+#   paginated: true    the method returns (items, cursor); data is
+#                      {"items": [...], "cursor": str | null}. Pass cursor
+#                      back for the next page; a page can be short, or
+#                      empty, and still have a cursor.
+#   listing: true      the method returns a whole list; data is
+#                      {"items": [...], "cursor": null}
+#   returns: [a, b]    the method returns a tuple of that many values; data
+#                      is {"a": ..., "b": ...}
+# Without a marker, data is the one entity or result struct (a dict).
+#
+# Not operations: delete_ledger (operator only), run_due_rules and
+# catch_up_rule (denas-recurring's), and create_rule's and retry_rule's today
+# and catch_up_limit, which are for tests and the daily job.
+#
+# Top-level keys other than operations hold shared schema fragments,
+# referenced by anchor.
 
 ledger_id: &ledger_id {type: string}
 account: &account {type: string}
+creator: &creator {type: string}
 version: &version {type: integer, minimum: 1}
 limit: &limit {type: integer, minimum: 1, maximum: 100}
 cursor: &cursor {type: string}
 date: &date {type: string}
+optional_text: &optional_text {type: [string, "null"]}
 tags: &tags {type: array, items: {type: string}}
+# Lines in a request: account (a path or an id) or account_id, an amount,
+# and optionally cleared. A line's path appears only in responses; denas-base
+# refuses it in a request.
 lines: &lines
   type: array
   items:
     type: object
     additionalProperties: false
-    required: [account, amount]
+    required: [amount]
     properties:
-      # An Account's path or id.
       account: {type: string}
+      account_id: {type: string}
       amount: {type: integer}
       cleared: {type: boolean}
 
 operations:
-  # Ledgers
+  # --- Ledgers -------------------------------------------------------------
 
   - method: create_ledger
     returns: [ledger, accounts]
@@ -59,8 +89,8 @@ operations:
         name: {type: string}
         description: {type: string}
         currency: {type: string}
-        decimals: {type: integer, minimum: 0}
-        creator: {type: string}
+        decimals: {type: integer}
+        creator: *creator
 
   - method: get_ledger
     schema:
@@ -85,10 +115,6 @@ operations:
       type: object
       additionalProperties: false
       required: [ledger_id]
-      # Either field may be left out, but not both.
-      anyOf:
-        - required: [name]
-        - required: [description]
       properties:
         ledger_id: *ledger_id
         name: {type: string}
@@ -103,33 +129,11 @@ operations:
       required: [ledger_id]
       properties:
         ledger_id: *ledger_id
-        # ISO-8601 with a time zone, as updated_at is written.
         since: {type: string}
         limit: *limit
         cursor: *cursor
 
-  # Accounts
-
-  - method: get_account
-    schema:
-      type: object
-      additionalProperties: false
-      required: [ledger_id, account]
-      properties:
-        ledger_id: *ledger_id
-        account: *account
-
-  - method: list_accounts
-    listing: true
-    schema:
-      type: object
-      additionalProperties: false
-      required: [ledger_id]
-      properties:
-        ledger_id: *ledger_id
-        # Only this Account and its descendants.
-        account: *account
-        status: {type: string, enum: [OPEN, CLOSED]}
+  # --- Accounts ------------------------------------------------------------
 
   - method: create_account
     schema:
@@ -140,8 +144,32 @@ operations:
         ledger_id: *ledger_id
         parent: *account
         name: {type: string}
-        creator: {type: string}
-        description: {type: string}
+        creator: *creator
+        description: *optional_text
+
+  - method: get_account
+    schema:
+      type: object
+      additionalProperties: false
+      required: [ledger_id, account]
+      properties:
+        ledger_id: *ledger_id
+        account: *account
+
+  # account limits the list to that Account and its descendants. DELETED
+  # Accounts are listed only with include_deleted, and status DELETED
+  # without it is a DDBArgsError.
+  - method: list_accounts
+    listing: true
+    schema:
+      type: object
+      additionalProperties: false
+      required: [ledger_id]
+      properties:
+        ledger_id: *ledger_id
+        account: *account
+        status: {type: string, enum: [OPEN, CLOSED, DELETED]}
+        include_deleted: {type: boolean}
 
   - method: update_account
     schema:
@@ -151,8 +179,7 @@ operations:
       properties:
         ledger_id: *ledger_id
         account: *account
-        # null clears it.
-        description: {type: [string, "null"]}
+        description: *optional_text
         version: *version
 
   - method: rename_account
@@ -164,7 +191,7 @@ operations:
         ledger_id: *ledger_id
         account: *account
         name: {type: string}
-        creator: {type: string}
+        creator: *creator
         version: *version
 
   - method: move_account
@@ -176,11 +203,11 @@ operations:
         ledger_id: *ledger_id
         account: *account
         new_parent: *account
-        creator: {type: string}
+        creator: *creator
         version: *version
 
   - method: close_account
-    schema: &account_write
+    schema: &account_status_change
       type: object
       additionalProperties: false
       required: [ledger_id, account]
@@ -190,12 +217,12 @@ operations:
         version: *version
 
   - method: reopen_account
-    schema: *account_write
+    schema: *account_status_change
 
   - method: delete_account
-    schema: *account_write
+    schema: *account_status_change
 
-  # Transactions
+  # --- Transactions --------------------------------------------------------
 
   - method: create_transaction
     schema:
@@ -206,15 +233,15 @@ operations:
         ledger_id: *ledger_id
         txn_date: *date
         lines: *lines
-        creator: {type: string}
-        payee: {type: [string, "null"]}
-        memo: {type: [string, "null"]}
-        tags: *tags
-        # Left out for DENAS's default.
-        needs_review: {type: boolean}
+        creator: *creator
+        source: {type: string, enum: [MANUAL, PLAID]}
+        payee: *optional_text
+        memo: *optional_text
+        tags: {type: [array, "null"], items: {type: string}}
+        needs_review: {type: [boolean, "null"]}
 
   - method: get_transaction
-    schema: &txn_read
+    schema: &txn_ref
       type: object
       additionalProperties: false
       required: [ledger_id, txn_id]
@@ -222,13 +249,16 @@ operations:
         ledger_id: *ledger_id
         txn_id: {type: string}
 
+  # Oldest first. Each entry's transaction is the whole Transaction after
+  # that write (null for a delete), its lines with the Accounts' current
+  # paths.
   - method: get_transaction_history
     listing: true
-    schema: *txn_read
+    schema: *txn_ref
 
   - method: list_transactions
     paginated: true
-    schema: &txn_list
+    schema: &txn_listing
       type: object
       additionalProperties: false
       required: [ledger_id]
@@ -242,31 +272,24 @@ operations:
 
   - method: list_review_queue
     paginated: true
-    schema: *txn_list
+    schema: *txn_listing
 
+  # A param left out is unchanged. payee and memo may be null to clear them;
+  # tags [] removes every tag.
   - method: edit_transaction
     schema:
       type: object
       additionalProperties: false
       required: [ledger_id, txn_id, creator]
-      # Something must change.
-      anyOf:
-        - required: [txn_date]
-        - required: [lines]
-        - required: [payee]
-        - required: [memo]
-        - required: [tags]
-        - required: [needs_review]
       properties:
         ledger_id: *ledger_id
         txn_id: {type: string}
-        creator: {type: string}
+        creator: *creator
         version: *version
         txn_date: *date
         lines: *lines
-        # null clears it.
-        payee: {type: [string, "null"]}
-        memo: {type: [string, "null"]}
+        payee: *optional_text
+        memo: *optional_text
         tags: *tags
         needs_review: {type: boolean}
 
@@ -278,32 +301,34 @@ operations:
       properties:
         ledger_id: *ledger_id
         txn_id: {type: string}
-        creator: {type: string}
+        creator: *creator
         version: *version
 
-  # Recurring Rules
+  # --- Recurring Rules -----------------------------------------------------
 
+  # create_rule and retry_rule create the occurrences already due, at most
+  # 100 per call, and return {"rule", "txn_ids", "error", "more_due",
+  # "contended"}: the Rule afterwards, the Transactions created (oldest
+  # first), the error if an occurrence failed and the Rule went FAILED,
+  # whether occurrences are still due for the daily run, and whether
+  # contention cut the catch-up short.
   - method: create_rule
     schema:
       type: object
       additionalProperties: false
       required: [ledger_id, name, rrule, start_date, lines, creator]
-      # At most one way for the schedule to end.
-      not: {required: [end_date, count]}
       properties:
         ledger_id: *ledger_id
         name: {type: string}
-        # Without DTSTART, COUNT or UNTIL: those are start_date, count and
-        # end_date.
         rrule: {type: string}
         start_date: *date
         lines: *lines
-        creator: {type: string}
+        creator: *creator
         end_date: *date
-        count: {type: integer, minimum: 1}
-        payee: {type: [string, "null"]}
-        memo: {type: [string, "null"]}
-        tags: *tags
+        count: {type: integer}
+        payee: *optional_text
+        memo: *optional_text
+        tags: {type: [array, "null"], items: {type: string}}
 
   - method: get_rule
     schema:
@@ -345,7 +370,7 @@ operations:
       properties:
         ledger_id: *ledger_id
         rule_id: {type: string}
-        creator: {type: string}
+        creator: *creator
         version: *version
 
   - method: end_rule
