@@ -31,13 +31,11 @@ def usage_error(result):
     ("DDBRuleStatusError", cli.EXIT_REJECTED),
     ("InvalidParams", cli.EXIT_REJECTED),
     ("UnknownOperation", cli.EXIT_REJECTED),
-    ("NoMatchingLine", cli.EXIT_REJECTED),
     ("DDBInternalError", cli.EXIT_FAULT),
     ("DDBCorruptedError", cli.EXIT_FAULT),
     ("InvokeError", cli.EXIT_FAULT),
     ("FunctionError", cli.EXIT_FAULT),
     ("DDBTransactionConflictError", cli.EXIT_TRANSIENT),
-    ("UsageError", cli.EXIT_USAGE),
 ])
 def test_failure_exit_codes(run, error_type, expected):
     envelope = {"ok": False, "error": {"type": error_type, "message": "m"}}

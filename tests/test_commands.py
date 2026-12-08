@@ -12,11 +12,6 @@ from denas_cli import cli
 
 TXN = "0199f3a1-0000-7000-8000-000000000000"
 RULE = "0199f3a2-0000-7000-8000-000000000000"
-CHECKING = "0199f3a3-0000-7000-8000-000000000001"
-VISA = "0199f3a3-0000-7000-8000-000000000002"
-GROCERIES = "0199f3a3-0000-7000-8000-000000000003"
-OPENING = "0199f3a3-0000-7000-8000-000000000004"
-LIABILITIES = "0199f3a3-0000-7000-8000-000000000005"
 
 
 def ok(data=None):
@@ -29,11 +24,6 @@ def failed(error_type, message="m"):
 
 def page(items, cursor=None):
     return ok({"items": items, "cursor": cursor})
-
-
-def account(account_id, account_type, path="X:Y", **fields):
-    return ok({"account_id": account_id, "account_type": account_type,
-               "path": path, **fields})
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +45,8 @@ def call(run):
 
 @pytest.fixture
 def calls(run):
-    """Run a multi-step subcommand; (exit code, output, every call sent)."""
+    """Run a subcommand with queued responses; (exit code, output, every
+    call sent), e.g. one per page with --all."""
     def calls(argv, responses):
         code, out, invoker = run(["--env", "dev", *argv], responses)
         return code, out, invoker.calls
@@ -175,7 +166,7 @@ def test_account_list_takes_no_paging(usage_error):
 def test_account_update_description(call):
     assert call("account", "update", "Assets:Checking", "--description", "Main") == (
         "update_account", {"ledger_id": "home", "account": "Assets:Checking",
-                           "description": "Main"})
+                           "description": "Main", "creator": "alice"})
 
 
 def test_account_update_empty_description_clears_it(call):
@@ -183,38 +174,12 @@ def test_account_update_empty_description_clears_it(call):
     assert params["description"] is None
 
 
-def test_account_update_name(call):
+def test_account_update_name_and_description_in_one_write(call):
     assert call("account", "update", "Assets:Checking", "--name", "Chase",
-                "--if-version", "4") == (
-        "rename_account", {"ledger_id": "home", "account": "Assets:Checking",
-                           "name": "Chase", "creator": "alice", "version": 4})
-
-
-def test_account_update_both_renames_first(calls):
-    code, out, sent = calls(
-        ["account", "update", "Assets:Checking", "--name", "Chase",
-         "--description", "Main"],
-        [ok({"version": 2}), ok({"version": 3, "description": "Main"})])
-    assert code == cli.EXIT_OK
-    assert out == ok({"version": 3, "description": "Main"})
-    assert [op for op, _ in sent] == ["rename_account", "update_account"]
-    assert "version" not in sent[1][1]
-
-
-def test_account_update_both_fences_the_second_write_on_the_first(calls):
-    _, _, sent = calls(
-        ["account", "update", "Assets:Checking", "--name", "Chase",
-         "--description", "Main", "--if-version", "4"],
-        [ok({"version": 5}), ok({"version": 6})])
-    assert [params["version"] for _, params in sent] == [4, 5]
-
-
-def test_account_update_stops_if_the_rename_fails(calls):
-    code, _, sent = calls(
-        ["account", "update", "Assets:Checking", "--name", "Visa",
-         "--description", "Main"], [failed("DDBExistsError")])
-    assert code == cli.EXIT_REJECTED
-    assert len(sent) == 1
+                "--description", "Main", "--if-version", "4") == (
+        "update_account", {"ledger_id": "home", "account": "Assets:Checking",
+                           "name": "Chase", "description": "Main",
+                           "creator": "alice", "version": 4})
 
 
 def test_account_update_needs_a_field(usage_error):
@@ -311,133 +276,46 @@ def test_txn_add_balance_needs_lines(usage_error):
     assert "--balance" in usage_error("txn", "add", "--balance", "Liabilities:Visa")
 
 
-def test_txn_add_balance(calls):
-    code, _, sent = calls(
-        ["txn", "add", "--date", "2026-12-03", "--line", "Expenses:Groceries=8000",
-         "--balance", "Liabilities:Visa"],
-        [account(GROCERIES, "EXPENSE"), account(VISA, "LIABILITY"), ok()])
+def test_txn_add_balance(call):
+    # The balancing line has no amount: denas-base fills it in.
+    _, params = call("txn", "add", "--line", "Expenses:Groceries=8000",
+                     "--balance", "Liabilities:Visa")
+    assert params["lines"] == [{"account": "Expenses:Groceries", "amount": 8000},
+                               {"account": "Liabilities:Visa"}]
+    assert "cleared_accounts" not in params
+
+
+def test_txn_add_cleared(call):
+    _, params = call("txn", "add", "--line", "Expenses:Groceries=8000",
+                     "--balance", "Liabilities:Visa", "--cleared", "Liabilities:Visa",
+                     "--cleared", "Expenses:Groceries")
+    assert params["cleared_accounts"] == ["Liabilities:Visa", "Expenses:Groceries"]
+
+
+def test_txn_add_cleared_needs_lines(usage_error, tmp_path):
+    path = tmp_path / "lines.json"
+    path.write_text("[]")
+    assert "--line" in usage_error("txn", "add", "--lines-file", str(path),
+                                   "--cleared", "A:B")
+
+
+def test_txn_get(call):
+    assert call("txn", "get", TXN) == ("get_transaction", {"ledger_id": "home",
+                                                           "txn_id": TXN})
+
+
+def test_txn_get_history(call):
+    assert call("txn", "get", TXN, "--history") == (
+        "get_transaction", {"ledger_id": "home", "txn_id": TXN, "history": True})
+
+
+def test_txn_get_prints_the_transaction_as_returned(run):
+    txn = {"txn_id": TXN, "lines": [{"account_id": "x", "path": "Assets:X",
+                                      "amount": 1, "cleared": False}]}
+    code, out, _ = run(["--env", "dev", "txn", "get", TXN],
+                       [{"ok": True, "data": txn}])
     assert code == cli.EXIT_OK
-    assert sent[:2] == [
-        ("get_account", {"ledger_id": "home", "account": "Expenses:Groceries"}),
-        ("get_account", {"ledger_id": "home", "account": "Liabilities:Visa"})]
-    operation, params = sent[2]
-    assert operation == "create_transaction"
-    # A card purchase is positive on both the expense and the card, and the
-    # lines name the Accounts by the ids that were read.
-    assert params["lines"] == [{"account": GROCERIES, "amount": 8000},
-                               {"account": VISA, "amount": 8000}]
-
-
-@pytest.mark.parametrize(("lines", "types", "balance_type", "expected"), [
-    # Opening balance: assets up, equity up.
-    (["Assets:Checking=250000"], ["ASSET"], "EQUITY", 250000),
-    # Paying the card from checking: both go down.
-    (["Liabilities:Visa=-50000"], ["LIABILITY"], "ASSET", -50000),
-    # A paycheck split between checking and taxes.
-    (["Assets:Checking=7000", "Expenses:Tax=3000"], ["ASSET", "EXPENSE"],
-     "INCOME", 10000),
-    # A transfer between two asset Accounts.
-    (["Assets:Savings=100"], ["ASSET"], "ASSET", -100),
-    # A refund lands as negative expense.
-    (["Assets:Checking=100"], ["ASSET"], "EXPENSE", -100),
-])
-def test_txn_add_balance_follows_the_equation(calls, lines, types, balance_type,
-                                              expected):
-    ids = [f"0199f3a3-0000-7000-8000-00000000010{i}" for i in range(len(lines))]
-    responses = [account(i, t) for i, t in zip(ids, types)]
-    responses += [account(OPENING, balance_type), ok()]
-    argv = ["txn", "add"]
-    for line in lines:
-        argv += ["--line", line]
-    _, _, sent = calls([*argv, "--balance", "Other:Account"], responses)
-    assert sent[-1][1]["lines"][-1] == {"account": OPENING, "amount": expected}
-
-
-def test_txn_add_balance_with_nothing_to_balance(calls):
-    code, out, sent = calls(
-        ["txn", "add", "--line", "Expenses:A=5", "--line", "Liabilities:B=5",
-         "--balance", "Liabilities:Visa"],
-        [account(GROCERIES, "EXPENSE"), account(LIABILITIES, "LIABILITY"),
-         account(VISA, "LIABILITY")])
-    assert code == cli.EXIT_USAGE
-    assert out["error"]["type"] == cli.USAGE_ERROR
-    assert "already balance" in out["error"]["message"]
-    assert [op for op, _ in sent] == ["get_account"] * 3
-
-
-def test_txn_add_reads_each_account_once(calls):
-    _, _, sent = calls(
-        ["txn", "add", "--line", "Expenses:A=5", "--line", "Expenses:A=5",
-         "--balance", "Liabilities:Visa", "--cleared", "Liabilities:Visa"],
-        [account(GROCERIES, "EXPENSE"), account(VISA, "LIABILITY"), ok()])
-    assert [op for op, _ in sent] == ["get_account", "get_account", "create_transaction"]
-
-
-def test_txn_add_balance_stops_on_a_missing_account(calls):
-    code, out, sent = calls(
-        ["txn", "add", "--line", "Expenses:Nope=5", "--balance", "Liabilities:Visa"],
-        [failed("DDBMissingError")])
-    assert code == cli.EXIT_REJECTED
-    assert out["error"]["type"] == "DDBMissingError"
-    assert len(sent) == 1
-
-
-def test_txn_add_balance_reports_an_account_without_a_type(calls):
-    code, out, _ = calls(
-        ["txn", "add", "--line", "Expenses:A=5", "--balance", "Liabilities:Visa"],
-        [ok({"account_id": GROCERIES})])
-    assert code == cli.EXIT_FAULT
-    assert out["error"]["type"] == "InvokeError"
-
-
-def test_txn_add_cleared(calls):
-    # Named by path on the line and by id in --cleared: matched by Account.
-    _, _, sent = calls(
-        ["txn", "add", "--line", "Expenses:Groceries=8000", "--line",
-         "Liabilities:Visa=8000", "--cleared", VISA],
-        [account(GROCERIES, "EXPENSE"), account(VISA, "LIABILITY"),
-         account(VISA, "LIABILITY"), ok()])
-    assert sent[-1][1]["lines"] == [
-        {"account": GROCERIES, "amount": 8000},
-        {"account": VISA, "amount": 8000, "cleared": True}]
-
-
-def test_txn_add_cleared_the_balance_line(calls):
-    _, _, sent = calls(
-        ["txn", "add", "--line", "Expenses:Groceries=8000", "--balance",
-         "Liabilities:Visa", "--cleared", "liabilities:visa"],
-        [account(GROCERIES, "EXPENSE"), account(VISA, "LIABILITY"),
-         account(VISA, "LIABILITY"), ok()])
-    assert sent[-1][1]["lines"][-1] == {"account": VISA, "amount": 8000,
-                                        "cleared": True}
-
-
-def test_txn_add_cleared_account_without_a_line(calls):
-    code, out, sent = calls(
-        ["txn", "add", "--line", "Expenses:Groceries=8000", "--line",
-         "Liabilities:Visa=8000", "--cleared", "Assets:Checking"],
-        [account(GROCERIES, "EXPENSE"), account(VISA, "LIABILITY"),
-         account(CHECKING, "ASSET")])
-    assert code == cli.EXIT_USAGE
-    assert "Assets:Checking" in out["error"]["message"]
-    assert all(op == "get_account" for op, _ in sent)
-
-
-# denas txn get / list
-
-def test_txn_get_drops_the_compressed_history(calls):
-    _, out, sent = calls(["txn", "get", TXN],
-                         [ok({"txn_id": TXN, "history": "H4sIAAAA"})])
-    assert out == ok({"txn_id": TXN})
-    assert sent == [("get_transaction", {"ledger_id": "home", "txn_id": TXN})]
-
-
-def test_txn_get_history(calls):
-    history = [{"at": "t", "creator": "alice", "version": 1, "transaction": {}}]
-    _, out, sent = calls(["txn", "get", TXN, "--history"],
-                         [ok({"txn_id": TXN, "history": "H4sIAAAA"}), page(history)])
-    assert out == ok({"txn_id": TXN, "history": history})
-    assert [op for op, _ in sent] == ["get_transaction", "get_transaction_history"]
+    assert out == ok(txn)
 
 
 def test_txn_list(call):
@@ -490,98 +368,30 @@ def test_txn_update_cleared_needs_lines(usage_error):
     assert "--line" in usage_error("txn", "update", TXN, "--cleared", "Liabilities:Visa")
 
 
-def test_txn_update_moves_a_purchase_to_the_right_card(calls):
-    _, _, sent = calls(
-        ["txn", "update", TXN, "--line", "Expenses:Groceries=4500", "--balance",
-         "Liabilities:Visa", "--no-needs-review"],
-        [account(GROCERIES, "EXPENSE"), account(VISA, "LIABILITY"), ok()])
-    operation, params = sent[-1]
-    assert operation == "edit_transaction"
-    assert params["needs_review"] is False
-    assert params["lines"] == [{"account": GROCERIES, "amount": 4500},
-                               {"account": VISA, "amount": 4500}]
+def test_txn_update_moves_a_purchase_to_the_right_card(call):
+    _, params = call("txn", "update", TXN, "--line", "Expenses:Groceries=4500",
+                     "--balance", "Liabilities:Visa", "--cleared", "Liabilities:Visa",
+                     "--no-needs-review")
+    assert params == {"ledger_id": "home", "txn_id": TXN, "creator": "alice",
+                      "needs_review": False,
+                      "lines": [{"account": "Expenses:Groceries", "amount": 4500},
+                                {"account": "Liabilities:Visa"}],
+                      "cleared_accounts": ["Liabilities:Visa"]}
 
 
 # denas txn clear
 
-def txn(version=3, cleared=False):
-    return ok({"txn_id": TXN, "version": version, "lines": [
-        {"account_id": GROCERIES, "path": "Expenses:Groceries", "amount": 8000,
-         "cleared": cleared},
-        {"account_id": VISA, "path": "Liabilities:Visa", "amount": 8000,
-         "cleared": cleared}]})
+def test_txn_clear_every_line(call):
+    assert call("txn", "clear", TXN) == (
+        "clear_transaction", {"ledger_id": "home", "txn_id": TXN, "creator": "alice"})
 
 
-def test_txn_get_shows_line_paths_as_returned(calls):
-    _, out, _ = calls(["txn", "get", TXN], [txn()])
-    assert out == txn()
-
-
-def test_txn_clear_every_line(calls):
-    code, out, sent = calls(["txn", "clear", TXN], [txn(), ok({"version": 4})])
-    assert code == cli.EXIT_OK
-    assert out == ok({"version": 4})
-    # Each line's path is left out of the write: denas-base refuses it.
-    assert sent == [
-        ("get_transaction", {"ledger_id": "home", "txn_id": TXN}),
-        ("edit_transaction", {"ledger_id": "home", "txn_id": TXN, "creator": "alice",
-                              "version": 3, "lines": [
-                                  {"account": GROCERIES, "amount": 8000, "cleared": True},
-                                  {"account": VISA, "amount": 8000, "cleared": True}]})]
-
-
-def test_txn_clear_one_account(calls):
-    _, _, sent = calls(["txn", "clear", TXN, "--account", "Liabilities:Visa"],
-                       [account(VISA, "LIABILITY"), txn(), ok()])
-    assert [op for op, _ in sent] == ["get_account", "get_transaction",
-                                      "edit_transaction"]
-    assert [line["cleared"] for line in sent[-1][1]["lines"]] == [False, True]
-
-
-def test_txn_clear_undo(calls):
-    _, _, sent = calls(["txn", "clear", TXN, "--account", "Expenses:Groceries",
-                        "--undo"],
-                       [account(GROCERIES, "EXPENSE"), txn(cleared=True), ok()])
-    assert [line["cleared"] for line in sent[-1][1]["lines"]] == [False, True]
-
-
-def test_txn_clear_account_without_a_line(calls):
-    code, out, sent = calls(["txn", "clear", TXN, "--account", "Assets:Checking"],
-                            [account(CHECKING, "ASSET"), txn()])
-    assert code == cli.EXIT_REJECTED
-    assert out["error"]["type"] == cli.NO_MATCHING_LINE
-    assert [op for op, _ in sent] == ["get_account", "get_transaction"]
-
-
-def test_txn_clear_retries_from_a_fresh_read_when_it_loses_a_race(calls):
-    code, _, sent = calls(["txn", "clear", TXN],
-                          [txn(3), failed("DDBVersionConflictError"), txn(4), ok()])
-    assert code == cli.EXIT_OK
-    assert [op for op, _ in sent] == ["get_transaction", "edit_transaction"] * 2
-    assert [params["version"] for op, params in sent if op == "edit_transaction"] == [3, 4]
-
-
-def test_txn_clear_gives_up_after_a_few_races(calls):
-    conflict = failed("DDBVersionConflictError")
-    code, out, sent = calls(["txn", "clear", TXN],
-                            [txn(), conflict] * cli.CLEAR_ATTEMPTS)
-    assert code == cli.EXIT_REJECTED
-    assert out == conflict
-    assert len(sent) == 2 * cli.CLEAR_ATTEMPTS
-
-
-def test_txn_clear_with_if_version_does_not_retry(calls):
-    code, _, sent = calls(["txn", "clear", TXN, "--if-version", "2"],
-                          [txn(3), failed("DDBVersionConflictError")])
-    assert code == cli.EXIT_REJECTED
-    assert sent[-1][1]["version"] == 2
-    assert len(sent) == 2
-
-
-def test_txn_clear_reports_a_transaction_without_lines(calls):
-    code, out, _ = calls(["txn", "clear", TXN], [ok({"txn_id": TXN})])
-    assert code == cli.EXIT_FAULT
-    assert out["error"]["type"] == "InvokeError"
+def test_txn_clear_one_account_undo(call):
+    assert call("txn", "clear", TXN, "--account", "Liabilities:Visa", "--undo",
+                "--if-version", "3") == (
+        "clear_transaction", {"ledger_id": "home", "txn_id": TXN, "creator": "alice",
+                              "account": "Liabilities:Visa", "cleared": False,
+                              "version": 3})
 
 
 def test_txn_delete(call):
@@ -596,23 +406,21 @@ RESULT = {"rule": {"rule_id": RULE}, "txn_ids": ["a", "b"], "error": None,
           "more_due": False, "contended": False}
 
 
-def test_rule_create(calls):
-    code, out, sent = calls(
-        ["rule", "create", "--name", "Visa payment", "--rrule",
+def test_rule_create(run):
+    code, out, invoker = run(
+        ["--env", "dev", "rule", "create", "--name", "Visa payment", "--rrule",
          "FREQ=MONTHLY;BYMONTHDAY=15", "--start", "2026-12-15",
          "--line", "Liabilities:Visa=-50000", "--balance", "Assets:Checking",
-         "--payee", "Visa", "--memo", "Autopay", "--tag", "card"],
-        [account(VISA, "LIABILITY"), account(CHECKING, "ASSET"),
-         ok(RESULT)])
+         "--payee", "Visa", "--memo", "Autopay", "--tag", "card"], [ok(RESULT)])
     assert code == cli.EXIT_OK
     # Printed as returned.
     assert out == ok(RESULT)
-    assert sent[-1] == ("create_rule", {
+    assert invoker.calls == [("create_rule", {
         "ledger_id": "home", "name": "Visa payment",
         "rrule": "FREQ=MONTHLY;BYMONTHDAY=15", "start_date": "2026-12-15",
         "creator": "alice", "payee": "Visa", "memo": "Autopay", "tags": ["card"],
-        "lines": [{"account": VISA, "amount": -50000},
-                  {"account": CHECKING, "amount": -50000}]})
+        "lines": [{"account": "Liabilities:Visa", "amount": -50000},
+                  {"account": "Assets:Checking"}]})]
 
 
 RULE_ARGS = ["rule", "create", "--name", "R", "--start", "2026-12-01",

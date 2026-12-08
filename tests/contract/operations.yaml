@@ -28,7 +28,9 @@
 #
 # Results: an entity is its denas-base public_dict(), without the DynamoDB
 # key attributes (PK, SK, GSI1PK, ...); its "type" names its class. Enums are
-# strings. A Transaction's history is base64 gzipped JSON, as stored.
+# strings. A Transaction's history is null except from get_transaction with
+# history: true, where it is the list of history entries, oldest first; in
+# dump_ledger it is base64 gzipped JSON, as stored.
 # Transaction lines and Rule template lines carry the Account's current
 # "path" beside "account_id" (null if the Account is DELETED), except in
 # dump_ledger, which returns rows as stored.
@@ -60,15 +62,18 @@ cursor: &cursor {type: string}
 date: &date {type: string}
 optional_text: &optional_text {type: [string, "null"]}
 tags: &tags {type: array, items: {type: string}}
+# Accounts (paths or ids) whose lines are written cleared; each must have a
+# line.
+cleared_accounts: &cleared_accounts {type: array, items: {type: string}}
 # Lines in a request: account (a path or an id) or account_id, an amount,
-# and optionally cleared. A line's path appears only in responses; denas-base
-# refuses it in a request.
+# and optionally cleared. One line may leave out amount; denas-base fills in
+# the amount that balances the lines. A line's path appears only in
+# responses; denas-base refuses it in a request.
 lines: &lines
   type: array
   items:
     type: object
     additionalProperties: false
-    required: [amount]
     properties:
       account: {type: string}
       account_id: {type: string}
@@ -171,27 +176,20 @@ operations:
         status: {type: string, enum: [OPEN, CLOSED, DELETED]}
         include_deleted: {type: boolean}
 
+  # Renames, sets the description, or both, in one write. A param left out
+  # is unchanged; description null clears it. Neither given is a
+  # DDBArgsError.
   - method: update_account
     schema:
       type: object
       additionalProperties: false
-      required: [ledger_id, account, description]
+      required: [ledger_id, account, creator]
       properties:
         ledger_id: *ledger_id
         account: *account
-        description: *optional_text
-        version: *version
-
-  - method: rename_account
-    schema:
-      type: object
-      additionalProperties: false
-      required: [ledger_id, account, name, creator]
-      properties:
-        ledger_id: *ledger_id
-        account: *account
-        name: {type: string}
         creator: *creator
+        name: {type: string}
+        description: *optional_text
         version: *version
 
   - method: move_account
@@ -239,22 +237,21 @@ operations:
         memo: *optional_text
         tags: {type: [array, "null"], items: {type: string}}
         needs_review: {type: [boolean, "null"]}
+        cleared_accounts: {type: [array, "null"], items: {type: string}}
 
+  # With history: true, history is the list of entries, oldest first: each
+  # is {at, creator, version, transaction} for a write, transaction being
+  # the whole Transaction after it, its lines with the Accounts' current
+  # paths; or {at, creator, version, deleted: true} for the delete.
   - method: get_transaction
-    schema: &txn_ref
+    schema:
       type: object
       additionalProperties: false
       required: [ledger_id, txn_id]
       properties:
         ledger_id: *ledger_id
         txn_id: {type: string}
-
-  # Oldest first. Each entry's transaction is the whole Transaction after
-  # that write (null for a delete), its lines with the Accounts' current
-  # paths.
-  - method: get_transaction_history
-    listing: true
-    schema: *txn_ref
+        history: {type: boolean}
 
   - method: list_transactions
     paginated: true
@@ -275,7 +272,9 @@ operations:
     schema: *txn_listing
 
   # A param left out is unchanged. payee and memo may be null to clear them;
-  # tags [] removes every tag.
+  # tags [] removes every tag. lines replace every line, and
+  # cleared_accounts applies to them, so it needs lines; to clear the lines
+  # a Transaction already has, use clear_transaction.
   - method: edit_transaction
     schema:
       type: object
@@ -292,6 +291,24 @@ operations:
         memo: *optional_text
         tags: *tags
         needs_review: {type: boolean}
+        cleared_accounts: *cleared_accounts
+
+  # Marks the lines on account, or every line without it, cleared, or
+  # uncleared with cleared: false. Works on lines of CLOSED Accounts, since
+  # no amount changes. Already as asked, it writes nothing and returns the
+  # Transaction unchanged.
+  - method: clear_transaction
+    schema:
+      type: object
+      additionalProperties: false
+      required: [ledger_id, txn_id, creator]
+      properties:
+        ledger_id: *ledger_id
+        txn_id: {type: string}
+        creator: *creator
+        account: *account
+        cleared: {type: boolean}
+        version: *version
 
   - method: delete_transaction
     schema:
@@ -311,7 +328,8 @@ operations:
   # "contended"}: the Rule afterwards, the Transactions created (oldest
   # first), the error if an occurrence failed and the Rule went FAILED,
   # whether occurrences are still due for the daily run, and whether
-  # contention cut the catch-up short.
+  # contention cut the catch-up short. A template line can't be cleared, since
+  # every occurrence starts uncleared.
   - method: create_rule
     schema:
       type: object

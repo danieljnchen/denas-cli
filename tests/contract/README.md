@@ -5,7 +5,7 @@ allow-list, from
 [denas-services](https://github.com/danieljnchen/denas-services) at:
 
 ```
-src/denas-interface/src/denas_interface/operations.yaml @ 156a28d (branch services-implementation)
+src/denas-interface/src/denas_interface/operations.yaml @ 7f4dbbd (branch services-implementation)
 ```
 
 Each entry names a `DENASBase` method, the JSON Schema of its keyword

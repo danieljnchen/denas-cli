@@ -132,8 +132,7 @@ def test_reads_and_writes_use_their_own_clients(invoker):
 
 
 READS = {"get_ledger", "list_ledgers", "dump_ledger", "get_account",
-         "list_accounts", "get_transaction", "get_transaction_history",
-         "list_transactions", "list_review_queue", "get_rule", "list_rules"}
+         "list_accounts", "get_transaction", "list_transactions", "list_review_queue", "get_rule", "list_rules"}
 
 
 def test_every_operation_lands_on_the_right_retry_policy():

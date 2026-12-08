@@ -63,8 +63,8 @@ status says what kind of failure it was, and whether a retry is safe:
 | Exit | Meaning | `error.type` |
 | --- | --- | --- |
 | 0 | Success | |
-| 1 | DENAS rejected the request. Fix it; retrying unchanged won't help. | other `DDB*` errors, `InvalidParams`, `UnknownOperation`, `InvalidRequest`, `NoMatchingLine` |
-| 2 | The command line was invalid, or `--profile` names no profile. Nothing was written. | `UsageError` |
+| 1 | DENAS rejected the request. Fix it; retrying unchanged won't help. | other `DDB*` errors, `InvalidParams`, `UnknownOperation`, `InvalidRequest` |
+| 2 | The command line was invalid, or `--profile` names no profile. Nothing was sent. | `UsageError` |
 | 3 | No trustworthy answer: transport failure or server fault. A write may or may not have been applied, so read before retrying it. | `InvokeError`, `FunctionError`, `DDBInternalError`, `DDBCorruptedError` |
 | 4 | Transient contention, already retried by DENAS. Nothing was applied; retry the same request. | `DDBTransactionConflictError` |
 
@@ -119,8 +119,9 @@ denas invoke OPERATION [--params JSON | --params-file PATH]
 ```
 
 - **`LINES`** is one or more `--line ACCOUNT=AMOUNT`, optionally followed
-  by `--balance ACCOUNT` for the line that makes it balance, or else
-  `--lines-file PATH` (`-` for stdin) holding a JSON list of lines.
+  by `--balance ACCOUNT` for the line that makes it balance (DENAS works
+  out its amount), or else `--lines-file PATH` (`-` for stdin) holding a
+  JSON list of lines.
 - **Accounts** are named by path, like `Expenses:Groceries:Costco`, in any
   case, or by id. Responses give both, down to each Transaction and Rule
   line, except a dump, which names Accounts by id. Transactions and Rules

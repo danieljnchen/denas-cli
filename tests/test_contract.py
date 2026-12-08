@@ -7,9 +7,7 @@
 Each subcommand is exercised twice: with only its required arguments, and
 with every optional argument too. Both must produce params that pass the
 operation's schema, and between them the full forms must reach every
-property each schema has. A command that sends more than one operation is
-driven through all of its legs, with canned responses, so each leg is
-checked the same way. Together with the coverage checks, a new operation, a
+property each schema has. Together with the coverage checks, a new operation, a
 new schema property, or a new subcommand fails here until the CLI and this
 table account for it.
 """
@@ -132,23 +130,6 @@ RAW_CASES = {
 # Takes any operation by design, so it has no schema of its own to meet.
 RAW_COMMANDS = {("invoke",)}
 
-# What the multi-step commands read out of their earlier legs' responses.
-RESPONSES = {
-    "get_account": {"account_id": ACCOUNT_ID, "account_type": "LIABILITY",
-                    "path": "Liabilities:Visa"},
-    "get_transaction": {"txn_id": TXN, "version": 3, "lines": [
-        {"account_id": ACCOUNT_ID, "amount": 8000, "cleared": False},
-        {"account_id": "0199f3a3-0000-7000-8000-000000000001", "amount": 8000,
-         "cleared": False}]},
-    "rename_account": {"account_id": ACCOUNT_ID, "version": 3},
-    "update_account": {"account_id": ACCOUNT_ID, "version": 4},
-    "create_rule": {"rule": {"rule_id": RULE}, "txn_ids": [], "error": None,
-                    "more_due": False, "contended": False},
-    "retry_rule": {"rule": {"rule_id": RULE}, "txn_ids": [], "error": None,
-                   "more_due": False, "contended": False},
-}
-
-
 def leaf_commands(parser, path=()):
     """Every runnable subcommand path, e.g. ("txn", "add")."""
     subparsers = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
@@ -158,48 +139,27 @@ def leaf_commands(parser, path=()):
             for leaf in leaf_commands(child, (*path, name))}
 
 
-def canned(request):
-    """A response that lets a command get to its next leg, shaped as the
-    contract says that operation's response is."""
-    entry = OPERATIONS[request.operation]
-    if entry.get("paginated") or entry.get("listing"):
-        return {"ok": True, "data": {"items": [], "cursor": None}}
-    if names := entry.get("returns"):
-        return {"ok": True, "data": dict.fromkeys(names)}
-    return {"ok": True, "data": RESPONSES.get(request.operation)}
-
-
 def command_of(case):
     return [part for part in case if not part.startswith("--")]
 
 
-def legs(case, argv):
-    """Every operation the command sends, driven with canned responses."""
-    _, plan = cli.parse(["--env", "dev", *command_of(case), *argv])
-    sent = []
-
-    def perform(step):
-        sent.append(step)
-        return canned(step)
-
-    envelope = cli.drive(plan, perform)
-    assert envelope["ok"], envelope
-    return sent
+def request_for(case, argv):
+    """The one Request the command sends."""
+    _, request = cli.parse(["--env", "dev", *command_of(case), *argv])
+    return request
 
 
-def raw_legs(operation, params):
-    return legs(("invoke",), [operation, "--params", json.dumps(params)])
+def raw_request(operation, params):
+    return request_for(("invoke",), [operation, "--params", json.dumps(params)])
 
 
 def all_requests():
     for case, forms in CASES.items():
         for form, argv in zip(("required", "full"), forms):
-            for request in legs(case, argv):
-                yield case, form, request
+            yield case, form, request_for(case, argv)
     for operation, forms in RAW_CASES.items():
         for form, params in zip(("required", "full"), forms):
-            for request in raw_legs(operation, params):
-                yield ("invoke", operation), form, request
+            yield ("invoke", operation), form, raw_request(operation, params)
 
 
 def test_every_subcommand_has_a_case():
@@ -237,12 +197,8 @@ def test_full_forms_reach_every_property():
 @pytest.mark.parametrize("case", list(CASES), ids=" ".join)
 def test_all_pages_only_for_paginated_operations(case):
     required = CASES[case][0]
-
-    def paginated(requests):
-        return [r for r in requests if OPERATIONS[r.operation].get("paginated", False)]
-
-    if paginated(legs(case, required)):
-        assert all(r.all_pages for r in paginated(legs(case, [*required, "--all"])))
+    if OPERATIONS[request_for(case, required).operation].get("paginated", False):
+        assert request_for(case, [*required, "--all"]).all_pages
     else:
         with pytest.raises(cli.UsageError):
             cli.parse(["--env", "dev", *command_of(case), *required, "--all"])

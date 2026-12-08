@@ -14,18 +14,10 @@ Output contract, so agents can drive it without scraping text:
 Parameters are passed through for denas-interface to validate, so its
 schemas and denas-base stay the only statement of what a valid request is.
 
-Most commands send one operation, named after the denas-base method it
-runs. Some send several and still print one document at the end:
-* --balance and --cleared read the Accounts their lines name first, since
-  the balancing amount depends on each Account's type and a cleared line is
-  matched by Account, whether it was named by path or id;
-* `account update` with both --name and --description renames, then sets
-  the description;
-* `txn get --history` reads the Transaction, then its history;
-* `txn clear` reads the Transaction and writes its lines back with their
-  cleared flags changed, fenced on the version it read.
-Only reads come before a write, so a command that fails part-way has
-written nothing, except `account update` failing on its second write.
+Every command sends one operation, named after the denas-base method it
+runs; `--all` on a list sends one per page. The accounting -- what
+--balance stands for, which lines --cleared marks -- is denas-base's, so a
+command never reads before it writes.
 """
 
 import argparse
@@ -39,14 +31,7 @@ from typing import NamedTuple
 from botocore.exceptions import ProfileNotFound
 
 from denas_cli.client import FUNCTION_ERROR, INVOKE_ERROR, Invoker, error
-from denas_cli.lines import (
-    LinesError,
-    LineSpec,
-    build_lines,
-    is_account,
-    parse_line,
-    parse_lines_file,
-)
+from denas_cli.lines import LinesError, parse_line, parse_lines_file
 
 EXIT_OK = 0
 # denas-interface refused the request (bad params, missing item, stale
@@ -63,10 +48,6 @@ EXIT_FAULT = 3
 EXIT_TRANSIENT = 4
 
 USAGE_ERROR = "UsageError"
-# `txn clear --account` named an Account the Transaction has no line on.
-# Reported as a refusal: the command was well formed, and the answer is about
-# the Transaction.
-NO_MATCHING_LINE = "NoMatchingLine"
 # Error types that mean the server, not the request, is at fault.
 # DDBCorruptedError subclasses DDBInternalError but is reported by name.
 FAULT_ERRORS = frozenset({
@@ -79,7 +60,6 @@ FAULT_ERRORS = frozenset({
 TRANSIENT_ERRORS = frozenset({
     "DDBTransactionConflictError",
 })
-VERSION_CONFLICT = "DDBVersionConflictError"
 
 FUNCTION_SUFFIX = "-denas-interface"
 
@@ -88,22 +68,9 @@ FUNCTION_SUFFIX = "-denas-interface"
 ACCOUNT_STATUSES = ("OPEN", "CLOSED")
 RULE_STATUSES = ("ACTIVE", "FAILED", "ENDED")
 
-# How many times `txn clear` re-reads and rewrites when another write lands
-# between its read and its write. Only without --if-version: with it, the
-# caller asked to be told.
-CLEAR_ATTEMPTS = 5
-
 
 class UsageError(Exception):
     pass
-
-
-class Halt(Exception):
-    """Ends a multi-step command early with this envelope."""
-
-    def __init__(self, envelope):
-        super().__init__(envelope["error"]["message"])
-        self.envelope = envelope
 
 
 class Request(NamedTuple):
@@ -154,31 +121,6 @@ def common_options():
     group.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS,
                        help="indent the JSON output")
     return parser
-
-
-# Multi-step commands
-#
-# A command that sends more than one operation is a generator: it yields a
-# Request, gets that Request's envelope back, and returns the envelope to
-# print. fetch() is one such step that stops the command on a failure.
-
-def fetch(request):
-    """Send one Request; its data, or stop the command with its failure."""
-    envelope = yield request
-    if not envelope["ok"]:
-        raise Halt(envelope)
-    return envelope["data"]
-
-
-def ok(data):
-    return {"ok": True, "data": data}
-
-
-def malformed(operation, what):
-    """A response shaped other than the contract says: a mismatch between
-    the CLI and denas-interface, reported as a fault rather than worked
-    around."""
-    return Halt(error(INVOKE_ERROR, f"{operation} did not return {what}"))
 
 
 # denas invoke
@@ -298,10 +240,11 @@ def add_lines(parser, *, required, cleared):
                        help="a line, split at the last =; repeat for each line")
     group.add_argument("--balance", metavar="ACCOUNT",
                        help="add a last line on ACCOUNT for whatever amount "
-                            "makes the lines balance")
+                            "makes the lines balance; DENAS works it out")
     help_file = ('read the lines from PATH ("-" for stdin) as JSON: '
                  '[{"account": "...", "amount": 8000')
     help_file += (', "cleared": false}, ...]' if cleared else '}, ...]')
+    help_file += "; one line may leave out amount, to be balanced"
     group.add_argument("--lines-file", metavar="PATH", help=help_file)
     if cleared:
         group.add_argument("--cleared", action="append", default=[],
@@ -312,9 +255,9 @@ def add_lines(parser, *, required, cleared):
     parser.set_defaults(lines_required=required)
 
 
-def line_spec(args):
-    """The LineSpec a command was given, or None if it was given no lines."""
-    cleared = tuple(getattr(args, "cleared", ()))
+def line_params(args):
+    """lines and cleared_accounts as given, or {} if no lines were given."""
+    cleared = getattr(args, "cleared", [])
     if args.lines_file is not None:
         if args.line or args.balance is not None:
             raise UsageError("Pass --line (and --balance) or --lines-file, not both")
@@ -322,7 +265,7 @@ def line_spec(args):
             raise UsageError("--cleared goes with --line; with --lines-file, "
                              'set "cleared" on each line in the file')
         try:
-            return LineSpec(parse_lines_file(read_text(args.lines_file)))
+            return {"lines": parse_lines_file(read_text(args.lines_file))}
         except LinesError as exc:
             raise UsageError(str(exc)) from exc
     if not args.line:
@@ -332,30 +275,19 @@ def line_spec(args):
             raise UsageError("--cleared marks lines; pass them with --line")
         if args.lines_required:
             raise UsageError("No lines: pass --line ACCOUNT=AMOUNT or --lines-file")
-        return None
+        return {}
     try:
         lines = [parse_line(text) for text in args.line]
     except LinesError as exc:
         raise UsageError(str(exc)) from exc
-    return LineSpec(lines, args.balance, cleared)
-
-
-def resolve_lines(ledger_id, spec):
-    """The lines to send. Reads the Accounts they name when --balance or
-    --cleared needs them; otherwise sends nothing."""
-    if not spec.needs_accounts:
-        return spec.lines
-    accounts = {}
-    for ref in spec.refs():
-        account = yield from fetch(Request("get_account", {
-            "ledger_id": ledger_id, "account": ref}))
-        if not is_account(account):
-            raise malformed("get_account", "an Account")
-        accounts[ref] = account
-    try:
-        return build_lines(spec, accounts)
-    except LinesError as exc:
-        raise Halt(error(USAGE_ERROR, str(exc))) from exc
+    if args.balance is not None:
+        # A line without an amount: denas-base fills in the one that
+        # balances the rest.
+        lines.append({"account": args.balance})
+    params = {"lines": lines}
+    if cleared:
+        params["cleared_accounts"] = cleared
+    return params
 
 
 def add_txn_fields(parser, *, tags_help):
@@ -492,9 +424,8 @@ def add_account_commands(subparsers, common):
                     "both. Its id is unchanged, so its Transactions and Rules "
                     "follow it; only its path, and its descendants' paths, "
                     "change. An empty --description \"\" clears it. Top-level "
-                    "Accounts can't be renamed. Given both, the rename is "
-                    "written first; if the description then fails, the "
-                    "rename stays.")
+                    "Accounts can't be renamed. Both are written together: "
+                    "if the rename is refused, nothing changes.")
     add_ledger(parser)
     add_account_ref(parser)
     parser.add_argument("--name", help="the new name, unique among its siblings")
@@ -576,36 +507,16 @@ def build_account_list(args):
 
 
 def build_account_update(args):
-    description = long_text(args, "description")
-    if args.name is None and description is None:
+    fields = {"name": args.name, "description": long_text(args, "description")}
+    fields = {key: value for key, value in fields.items() if value is not None}
+    if not fields:
         raise UsageError("Nothing to update: pass --name, --description or "
                          "--description-file")
-    params = account_params(args)
-    steps = []
-    if args.name is not None:
-        steps.append(Request("rename_account", {
-            **params, "name": args.name, "creator": default_creator(args)}))
-    if description is not None:
+    if fields.get("description") == "":
         # An empty description clears it, as an empty --payee does.
-        steps.append(Request("update_account", {
-            **params, "description": description or None}))
-    return account_update(steps, args.if_version)
-
-
-def account_update(steps, if_version):
-    """Each write in turn. With --if-version, the second is fenced on the
-    version the first wrote, so nothing else can land between them."""
-    data = None
-    for index, request in enumerate(steps):
-        if index and if_version is not None:
-            if not isinstance(data, dict) or not isinstance(data.get("version"), int):
-                raise malformed(steps[index - 1].operation,
-                                "an Account with its version")
-            if_version = data["version"]
-        if if_version is not None:
-            request.params["version"] = if_version
-        data = yield from fetch(request)
-    return ok(data)
+        fields["description"] = None
+    return Request("update_account", versioned(args, {
+        **account_params(args), **fields, "creator": default_creator(args)}))
 
 
 # denas txn
@@ -645,7 +556,8 @@ def add_txn_commands(subparsers, common):
         "get", parents=[common], help="get a Transaction",
         description="Get a Transaction, ACTIVE or DELETED. --history adds "
                     "every write to it: who made it, and the whole "
-                    "Transaction after it.")
+                    "Transaction after it, its lines with their Accounts' "
+                    "current paths.")
     add_ledger(parser)
     add_txn_ref(parser)
     parser.add_argument("--history", action="store_true",
@@ -677,7 +589,9 @@ def add_txn_commands(subparsers, common):
                     "empty --payee \"\" or --memo \"\" clears it. The "
                     "needs-review flag stays as it was unless you pass one. "
                     "Lines on a CLOSED Account must keep their Account and "
-                    "amount. A DELETED Transaction can't be edited.")
+                    "amount. A DELETED Transaction can't be edited. --cleared "
+                    "applies to the lines given; to clear the lines it "
+                    "already has, use txn clear.")
     add_ledger(parser)
     add_txn_ref(parser)
     parser.add_argument("--date", metavar="DATE", help="YYYY-MM-DD")
@@ -698,7 +612,10 @@ def add_txn_commands(subparsers, common):
         description="Mark a Transaction's lines on ACCOUNT as cleared, "
                     "meaning the bank agrees with them, or all its lines "
                     "without --account. --undo marks them uncleared. Works "
-                    "on lines on a CLOSED Account too.")
+                    "on lines on a CLOSED Account too. Fails with "
+                    "DDBArgsError if it has no line on ACCOUNT. Lines "
+                    "already as asked are left alone and nothing is "
+                    "written.")
     add_ledger(parser)
     add_txn_ref(parser)
     parser.add_argument("--account", metavar="ACCOUNT",
@@ -743,40 +660,19 @@ def local_today():
 
 
 def build_txn_add(args):
-    ledger_id = default_ledger(args)
-    params = {"ledger_id": ledger_id,
+    params = {"ledger_id": default_ledger(args),
               "txn_date": args.date or local_today(),
               "creator": default_creator(args), **txn_fields(args)}
     if args.tag:
         params["tags"] = args.tag
-    return write_with_lines("create_transaction", params, line_spec(args))
-
-
-def write_with_lines(operation, params, spec):
-    lines = yield from resolve_lines(params["ledger_id"], spec)
-    return (yield Request(operation, {**params, "lines": lines}))
+    return Request("create_transaction", {**params, **line_params(args)})
 
 
 def build_txn_get(args):
-    return txn_get(txn_params(args), args.history)
-
-
-def txn_get(params, history):
-    """The Transaction, with its history decoded or without it at all.
-
-    A Transaction as stored carries its history compressed, which is no use
-    to a reader; get_transaction_history is what decodes it.
-    """
-    txn = yield from fetch(Request("get_transaction", params))
-    if not isinstance(txn, dict):
-        raise malformed("get_transaction", "a Transaction")
-    txn = {key: value for key, value in txn.items() if key != "history"}
-    if history:
-        data = yield from fetch(Request("get_transaction_history", params))
-        if not is_page(data):
-            raise malformed("get_transaction_history", "a page of items")
-        txn["history"] = data["items"]
-    return ok(txn)
+    params = txn_params(args)
+    if args.history:
+        params["history"] = True
+    return Request("get_transaction", params)
 
 
 def build_txn_list(args):
@@ -800,65 +696,20 @@ def build_txn_update(args):
     elif args.no_tags:
         params["tags"] = []
     versioned(args, params)
-    spec = line_spec(args)
-    if spec is None:
-        if set(params) <= {"ledger_id", "txn_id", "creator", "version"}:
-            raise UsageError("Nothing to update: pass --date, lines, --payee, "
-                             "--memo, --tag, --no-tags or a review flag")
-        return Request("edit_transaction", params)
-    return write_with_lines("edit_transaction", params, spec)
+    params.update(line_params(args))
+    if set(params) <= {"ledger_id", "txn_id", "creator", "version"}:
+        raise UsageError("Nothing to update: pass --date, lines, --payee, "
+                         "--memo, --tag, --no-tags or a review flag")
+    return Request("edit_transaction", params)
 
 
 def build_txn_clear(args):
-    return txn_clear(txn_params(args), account=args.account, cleared=not args.undo,
-                     creator=default_creator(args), if_version=args.if_version)
-
-
-def txn_clear(params, *, account, cleared, creator, if_version):
-    """Read the Transaction, set the cleared flags, write its lines back.
-
-    The write is fenced on the version read, so lines changed by someone
-    else in between are never overwritten. Without --if-version, a write
-    that loses that race applied nothing and is simply tried again from a
-    fresh read.
-    """
-    account_id = None
-    if account is not None:
-        found = yield from fetch(Request("get_account", {
-            "ledger_id": params["ledger_id"], "account": account}))
-        if not is_account(found):
-            raise malformed("get_account", "an Account")
-        account_id = found["account_id"]
-
-    attempts = 1 if if_version is not None else CLEAR_ATTEMPTS
-    for _ in range(attempts):
-        txn = yield from fetch(Request("get_transaction", params))
-        if not is_transaction(txn):
-            raise malformed("get_transaction", "a Transaction with its lines")
-        if account_id is not None and all(
-                line["account_id"] != account_id for line in txn["lines"]):
-            return error(NO_MATCHING_LINE, f"Transaction {params['txn_id']} has "
-                                           f"no line on {account}")
-        # Rebuilt from account_id, amount and cleared only: a line read back
-        # also carries its Account's path, which denas-base refuses on a
-        # write.
-        lines = [{"account": line["account_id"], "amount": line["amount"],
-                  "cleared": (cleared if account_id in (None, line["account_id"])
-                              else line.get("cleared", False))}
-                 for line in txn["lines"]]
-        envelope = yield Request("edit_transaction", {
-            **params, "creator": creator, "lines": lines,
-            "version": if_version if if_version is not None else txn["version"]})
-        if envelope["ok"] or envelope["error"]["type"] != VERSION_CONFLICT:
-            return envelope
-    return envelope
-
-
-def is_transaction(data):
-    return (isinstance(data, dict) and isinstance(data.get("version"), int)
-            and isinstance(data.get("lines"), list)
-            and all(isinstance(line, dict) and "account_id" in line
-                    and "amount" in line for line in data["lines"]))
+    params = {**txn_params(args), "creator": default_creator(args)}
+    if args.account is not None:
+        params["account"] = args.account
+    if args.undo:
+        params["cleared"] = False
+    return Request("clear_transaction", versioned(args, params))
 
 
 # denas rule
@@ -881,7 +732,9 @@ def add_rule_commands(subparsers, common):
         description="Create a Rule that records the same Transaction on a "
                     "schedule, dated each occurrence, with these lines, "
                     "uncleared. The lines are checked like a new "
-                    "Transaction's. Occurrences already due are created "
+                    "Transaction's, and --balance works the same way; a "
+                    "Rule's lines can't be cleared. Occurrences already due "
+                    "are created "
                     "straight away, at most 100; the result has the Rule, "
                     "the new Transactions' ids in txn_ids, more_due when the "
                     "daily run will create the rest, and error when an "
@@ -976,7 +829,7 @@ def build_rule_create(args):
         params["count"] = args.count
     if args.tag:
         params["tags"] = args.tag
-    return write_with_lines("create_rule", params, line_spec(args))
+    return Request("create_rule", {**params, **line_params(args)})
 
 
 def build_rule_list(args):
@@ -1050,12 +903,10 @@ def resolve_function_name(args):
 
 
 def parse(argv):
-    """Parse argv into (args, plan) without touching AWS or the network.
+    """Parse argv into (args, Request) without touching AWS or the network.
 
-    A plan is one Request, or a generator of the steps a multi-step command
-    takes; see drive(). Anything wrong with the command line, including a
-    file that can't be read, is a UsageError raised here, before anything
-    has been sent.
+    Anything wrong with the command line, including a file that can't be
+    read, is a UsageError raised here, before anything has been sent.
     """
     args = build_parser().parse_args(argv)
     return args, args.build(args)
@@ -1065,8 +916,6 @@ def exit_code(envelope):
     if envelope["ok"]:
         return EXIT_OK
     error_type = envelope["error"]["type"]
-    if error_type == USAGE_ERROR:
-        return EXIT_USAGE
     if error_type in FAULT_ERRORS:
         return EXIT_FAULT
     if error_type in TRANSIENT_ERRORS:
@@ -1090,7 +939,7 @@ def collect_pages(invoker, request):
             return error(INVOKE_ERROR, "Response is not a page of items")
         items.extend(envelope["data"]["items"])
         if envelope["data"]["cursor"] is None:
-            return ok({"items": items, "cursor": None})
+            return {"ok": True, "data": {"items": items, "cursor": None}}
         params = {**params, "cursor": envelope["data"]["cursor"]}
 
 
@@ -1099,32 +948,10 @@ def is_page(data):
             and isinstance(data.get("cursor"), (str, type(None))))
 
 
-def drive(plan, perform_step):
-    """Carry out what parse() produced and return the envelope to print.
-
-    A multi-step command is a generator: it yields a Request and gets that
-    Request's envelope back, and the envelope it returns, or the one it
-    halts with, is the one to print. Keeping the steps as data, and the
-    sending of them in perform_step, is what lets the tests watch every
-    operation such a command sends without reaching AWS.
-    """
-    if isinstance(plan, Request):
-        return perform_step(plan)
-    envelope = None
-    while True:
-        try:
-            step = plan.send(envelope)
-        except StopIteration as done:
-            return done.value
-        except Halt as halt:
-            return halt.envelope
-        envelope = perform_step(step)
-
-
-def perform(invoker, step):
-    if step.all_pages:
-        return collect_pages(invoker, step)
-    return invoker.invoke(step.operation, step.params)
+def perform(invoker, request):
+    if request.all_pages:
+        return collect_pages(invoker, request)
+    return invoker.invoke(request.operation, request.params)
 
 
 def emit(envelope, *, pretty=False):
@@ -1133,7 +960,7 @@ def emit(envelope, *, pretty=False):
 
 def main(argv=None, *, make_invoker=Invoker):
     try:
-        args, plan = parse(argv)
+        args, request = parse(argv)
         invoker = make_invoker(resolve_function_name(args),
                                profile=getattr(args, "profile", None),
                                region=getattr(args, "region", None))
@@ -1141,6 +968,6 @@ def main(argv=None, *, make_invoker=Invoker):
         emit(error(USAGE_ERROR, str(exc)))
         return EXIT_USAGE
 
-    envelope = drive(plan, lambda step: perform(invoker, step))
+    envelope = perform(invoker, request)
     emit(envelope, pretty=getattr(args, "pretty", False))
     return exit_code(envelope)
