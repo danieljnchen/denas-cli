@@ -4,6 +4,7 @@
 
 """Envelope output, exit codes, configuration, and the raw invoke command."""
 
+import io
 import json
 from importlib.metadata import version
 
@@ -175,6 +176,20 @@ def test_invoke_missing_params_file(run, tmp_path):
     message = usage_error(run(["--env", "dev", "invoke", "get_ledger",
                                "--params-file", str(tmp_path / "missing.json")]))
     assert "missing.json" in message
+
+
+def test_invoke_params_file_that_is_not_utf8(run, tmp_path):
+    path = tmp_path / "params.json"
+    path.write_bytes(b"\xff\xfe\x00bad")
+    message = usage_error(run(["--env", "dev", "invoke", "get_ledger",
+                               "--params-file", str(path)]))
+    assert "params.json" in message
+
+
+def test_invoke_params_from_stdin_that_is_not_utf8(run, monkeypatch):
+    raw = io.BytesIO(b"\xff\xfe\x00bad")
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(raw, encoding="utf-8"))
+    usage_error(run(["--env", "dev", "invoke", "get_ledger", "--params-file", "-"]))
 
 
 def test_invoke_params_and_params_file_are_exclusive(run):

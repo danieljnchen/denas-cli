@@ -64,7 +64,8 @@ TRANSIENT_ERRORS = frozenset({
 FUNCTION_SUFFIX = "-denas-interface"
 
 # denas-base's AccountStatus and RuleStatus, for --help; denas-interface
-# still validates. A DELETED Account is never listed, only dumped.
+# still validates. account list leaves DELETED out: listing it needs
+# include_deleted, which no flag exposes (use invoke), so it isn't offered.
 ACCOUNT_STATUSES = ("OPEN", "CLOSED")
 RULE_STATUSES = ("ACTIVE", "FAILED", "ENDED")
 
@@ -92,14 +93,16 @@ class ArgumentParser(argparse.ArgumentParser):
 
 def read_text(path):
     """Read a file argument, with "-" meaning stdin."""
-    if path == "-":
-        # Decoded as UTF-8 like a file, whatever the locale's encoding.
-        return sys.stdin.buffer.read().decode("utf-8")
     try:
+        if path == "-":
+            # Decoded as UTF-8 like a file, whatever the locale's encoding.
+            return sys.stdin.buffer.read().decode("utf-8")
         with open(path, encoding="utf-8") as f:
             return f.read()
     except OSError as exc:
         raise UsageError(f"Cannot read {path}: {exc.strerror}") from exc
+    except UnicodeDecodeError as exc:
+        raise UsageError(f"Cannot read {path}: not valid UTF-8") from exc
 
 
 def common_options():
@@ -129,9 +132,13 @@ def add_invoke(subparsers, common):
     parser = subparsers.add_parser(
         "invoke", parents=[common],
         help="send any denas-interface operation as raw JSON",
-        description="Send an operation and its params unchanged. Use this for "
-                    "operations without a subcommand of their own. Operations "
-                    "are named after denas-base's methods, e.g. get_account.")
+        description="Send an operation and its params unchanged: a raw "
+                    "escape hatch to call any denas-interface operation by "
+                    "name with JSON params. Every operation has a subcommand; "
+                    "use this for params no flag exposes, such as "
+                    "include_deleted on list_accounts or source on "
+                    "create_transaction, and for scripting. Operations are "
+                    "named after denas-base's methods, e.g. get_account.")
     parser.add_argument("operation", help="operation name, e.g. get_account")
     params = parser.add_mutually_exclusive_group()
     params.add_argument("--params", help="params as a JSON object (default: {})")
@@ -409,8 +416,9 @@ def add_account_commands(subparsers, common):
         "list", parents=[common], help="list the Account tree",
         description="List every OPEN and CLOSED Account in the Ledger, or in "
                     "ACCOUNT and beneath it, in path order, each with its "
-                    "balance and total, in one page. A DELETED Account "
-                    "appears only in a dump.")
+                    "balance and total, in one page. DELETED Accounts are "
+                    "left out; list them with denas invoke list_accounts and "
+                    "include_deleted, and a dump always includes them.")
     add_ledger(parser)
     parser.add_argument("account", metavar="ACCOUNT", nargs="?",
                         help="list only this Account and its descendants")

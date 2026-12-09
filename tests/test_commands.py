@@ -104,6 +104,13 @@ def test_ledger_create_description_from_a_file(call, tmp_path):
     assert params["description"] == "Long\ntext"
 
 
+def test_memo_file_that_is_not_utf8(usage_error, tmp_path):
+    path = tmp_path / "memo.txt"
+    path.write_bytes(b"\xff\xfe\x00bad")
+    message = usage_error("txn", "update", TXN, "--memo-file", str(path))
+    assert "memo.txt" in message
+
+
 def test_ledger_create_needs_a_description(usage_error):
     usage_error("ledger", "create", "home", "--name", "Home", "--currency", "USD",
                 "--decimals", "2")
