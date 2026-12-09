@@ -861,15 +861,17 @@ def add_dump(subparsers, common):
         "dump", parents=[common], help="everything in a Ledger, or changed since",
         description="Return everything in the Ledger, or with --since "
                     "everything changed since then, including DELETED "
-                    "Accounts and Transactions. A page holds up to 1 MB of "
-                    "rows, DynamoDB's page size, unless you pass --limit. "
-                    "With --since, the limit counts rows read before the "
-                    "filter, so a page can be short or even empty while the "
-                    "cursor is not null. Keep paging until the cursor is "
-                    "null; --all does that for you. To keep a copy up to "
-                    "date, start each dump a little before the newest "
-                    "updated_at you have, and keep the newest copy of each "
-                    "item by updated_at.")
+                    "Accounts and Transactions. Account name markers are "
+                    "left out: they are an index, rebuilt from the Accounts "
+                    "on restore. A page holds up to 1 MB of rows, DynamoDB's "
+                    "page size, unless you pass --limit. The limit counts "
+                    "rows read before the --since filter and before name "
+                    "markers are left out, so a page can be short or even "
+                    "empty while the cursor is not null. Keep paging until "
+                    "the cursor is null; --all does that for you. To keep a "
+                    "copy up to date, start each dump a little before the "
+                    "newest updated_at you have, and keep the newest copy of "
+                    "each item by updated_at.")
     add_ledger(parser)
     parser.add_argument("--since", metavar="TIMESTAMP",
                         help="UTC, in the same form as updated_at")
