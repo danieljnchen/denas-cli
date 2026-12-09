@@ -134,12 +134,14 @@ denas invoke OPERATION [--params JSON | --params-file PATH]
 - **Lists** return `{"items": [...], "cursor": ...}`. Pass `--cursor` back
   for the next page, set the page size with `--limit` (1-100), or use
   `--all` for every page. `account list` is always one page. A
-  `rule list --status` page can hold fewer items than `--limit`, even none,
-  and still return a cursor.
+  `rule list --status` or `dump` page can hold fewer items than `--limit`,
+  even none, and still return a cursor.
 - **Long text** can come from a file with `--memo-file PATH` or
   `--description-file PATH`, or from stdin with `-`.
 - **`--if-version N`** makes a write fail with `DDBVersionConflictError` if
-  the item changed since you read version `N`.
+  the item changed since you read version `N`. A write that keeps losing to
+  other writes, even at a current version, exits 4
+  (`DDBTransactionConflictError`): retry it unchanged.
 - **`invoke`** sends any operation and params unchanged. Operations are
   named after denas-base's methods, e.g. `get_account`.
 

@@ -191,7 +191,10 @@ def add_version(parser):
     parser.add_argument("--if-version", type=int, metavar="N",
                         help="only write if it is still at this version (from "
                              "your last read); fails with "
-                             "DDBVersionConflictError otherwise")
+                             "DDBVersionConflictError otherwise. A write that "
+                             "keeps losing to other writes, even at a current "
+                             "version, exits 4 (DDBTransactionConflictError): "
+                             "retry it unchanged")
 
 
 def versioned(args, params):
@@ -862,8 +865,9 @@ def add_dump(subparsers, common):
         description="Return everything in the Ledger, or with --since "
                     "everything changed since then, including DELETED "
                     "Accounts and Transactions. Account name markers are "
-                    "left out: they are an index, rebuilt from the Accounts "
-                    "on restore. A page holds up to 1 MB of rows, DynamoDB's "
+                    "left out: they are an index of the live Accounts, and a "
+                    "restore must rebuild them from the live Accounts. A page "
+                    "holds up to 1 MB of rows, DynamoDB's "
                     "page size, unless you pass --limit. The limit counts "
                     "rows read before the --since filter and before name "
                     "markers are left out, so a page can be short or even "
