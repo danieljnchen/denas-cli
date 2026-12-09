@@ -14,14 +14,58 @@ import json
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConfigParseError,
+    CredentialRetrievalError,
+    InvalidRegionError,
+    NoCredentialsError,
+    NoRegionError,
+    ParamValidationError,
+    PartialCredentialsError,
+    ProfileNotFound,
+    SSOError,
+)
 
-# The call never got a usable answer from Lambda: credentials, region,
-# network, throttling, permissions, or a response that isn't an envelope.
+# The AWS setup (credentials, region, permissions, function name) was wrong,
+# so the request never reached the function and nothing was applied.
+SETUP_ERROR = "SetupError"
+# The call never got a usable answer from Lambda: network, timeouts,
+# throttling, a Lambda service fault, or a response that isn't an envelope.
+# A write that fails this way may or may not have been applied.
 INVOKE_ERROR = "InvokeError"
 # The function ran but raised instead of returning an envelope;
 # denas-interface treats that as a server-side bug.
 FUNCTION_ERROR = "FunctionError"
+
+# botocore errors raised while building or signing the request, before
+# anything is sent: no or partial credentials, credentials that couldn't be
+# fetched (credential_process, an expired SSO session), no or a malformed
+# region, an unreadable config file, or parameters botocore itself rejects.
+SETUP_EXCEPTIONS = (
+    NoCredentialsError,
+    PartialCredentialsError,
+    CredentialRetrievalError,
+    SSOError,
+    ProfileNotFound,
+    ConfigParseError,
+    NoRegionError,
+    InvalidRegionError,
+    ParamValidationError,
+)
+# Lambda error codes that refuse the request before the function runs: an
+# IAM denial, no such function, a malformed function name or ARN, and
+# credentials AWS didn't accept. Writes get a single attempt, so for them
+# these mean nothing was sent at all.
+SETUP_ERROR_CODES = frozenset({
+    "AccessDeniedException",
+    "ResourceNotFoundException",
+    "ValidationException",
+    "UnrecognizedClientException",
+    "InvalidSignatureException",
+    "ExpiredTokenException",
+})
 
 # Reading for well over denas-interface's timeout means Lambda reports a
 # timed-out function as a FunctionError before this client gives up on it.
@@ -87,7 +131,14 @@ class Invoker:
                 Payload=request.encode(),
             )
             raw = response["Payload"].read()
-        except (BotoCoreError, ClientError) as exc:
+        except SETUP_EXCEPTIONS as exc:
+            return error(SETUP_ERROR, str(exc))
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code in SETUP_ERROR_CODES:
+                return error(SETUP_ERROR, str(exc))
+            return error(INVOKE_ERROR, str(exc))
+        except BotoCoreError as exc:
             return error(INVOKE_ERROR, str(exc))
 
         try:

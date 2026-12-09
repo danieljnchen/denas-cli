@@ -8,11 +8,30 @@ from pathlib import Path
 
 import pytest
 import yaml
-from botocore.exceptions import EndpointConnectionError
+from botocore.exceptions import (
+    ConfigParseError,
+    ConnectTimeoutError,
+    CredentialRetrievalError,
+    EndpointConnectionError,
+    InvalidRegionError,
+    NoCredentialsError,
+    NoRegionError,
+    ParamValidationError,
+    PartialCredentialsError,
+    ProfileNotFound,
+    ReadTimeoutError,
+    UnauthorizedSSOTokenError,
+)
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
-from denas_cli.client import FUNCTION_ERROR, INVOKE_ERROR, Invoker, is_read
+from denas_cli.client import (
+    FUNCTION_ERROR,
+    INVOKE_ERROR,
+    SETUP_ERROR,
+    Invoker,
+    is_read,
+)
 
 FUNCTION = "dev-denas-interface"
 
@@ -93,20 +112,80 @@ def test_non_envelope_response_is_invoke_error(invoker, body):
     assert invoker.invoke("get_ledger", {})["error"]["type"] == INVOKE_ERROR
 
 
-def test_client_error_is_invoke_error(invoker):
-    stubber = stub(invoker, read=True)
-    stubber.add_client_error("invoke", service_error_code="ResourceNotFoundException",
-                             service_message="Function not found")
+@pytest.mark.parametrize("code", [
+    "AccessDeniedException",
+    "ResourceNotFoundException",
+    "ValidationException",
+    "UnrecognizedClientException",
+    "InvalidSignatureException",
+    "ExpiredTokenException",
+])
+def test_client_error_before_the_function_runs_is_setup_error(invoker, code):
+    stubber = stub(invoker, read=False)
+    stubber.add_client_error("invoke", service_error_code=code,
+                             service_message="Refused before invoke")
+
+    result = invoker.invoke("create_transaction", {})
+    assert result["ok"] is False
+    assert result["error"]["type"] == SETUP_ERROR
+    assert "Refused before invoke" in result["error"]["message"]
+
+
+@pytest.mark.parametrize("code", [
+    "TooManyRequestsException",
+    "ServiceException",
+    "ResourceConflictException",
+    "KMSAccessDeniedException",
+])
+def test_other_client_error_is_invoke_error(invoker, code):
+    stubber = stub(invoker, read=False)
+    stubber.add_client_error("invoke", service_error_code=code,
+                             service_message="Lambda failed")
+
+    result = invoker.invoke("create_transaction", {})
+    assert result["error"]["type"] == INVOKE_ERROR
+    assert "Lambda failed" in result["error"]["message"]
+
+
+@pytest.mark.parametrize("exc", [
+    NoCredentialsError(),
+    PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY"),
+    CredentialRetrievalError(provider="custom-process", error_msg="exit 1"),
+    UnauthorizedSSOTokenError(),
+    ProfileNotFound(profile="gone"),
+    ConfigParseError(path="~/.aws/config"),
+    NoRegionError(),
+    InvalidRegionError(region_name="not a region"),
+    ParamValidationError(report="FunctionName too long"),
+])
+def test_setup_exception_is_setup_error(invoker, monkeypatch, exc):
+    def fail(**kwargs):
+        raise exc
+    monkeypatch.setattr(invoker._client(read=False), "invoke", fail)
+
+    result = invoker.invoke("create_transaction", {})
+    assert result["error"] == {"type": SETUP_ERROR, "message": str(exc)}
+
+
+def test_missing_region_when_building_the_client_is_setup_error(monkeypatch):
+    for var in ("AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/nonexistent")
+    invoker = Invoker(FUNCTION)
 
     result = invoker.invoke("get_ledger", {})
-    assert result["ok"] is False
-    assert result["error"]["type"] == INVOKE_ERROR
-    assert "Function not found" in result["error"]["message"]
+    assert result["error"]["type"] == SETUP_ERROR
+    assert "region" in result["error"]["message"]
 
 
-def test_connection_error_is_invoke_error(invoker, monkeypatch):
+@pytest.mark.parametrize("exc", [
+    EndpointConnectionError(endpoint_url="https://lambda"),
+    ConnectTimeoutError(endpoint_url="https://lambda"),
+    ReadTimeoutError(endpoint_url="https://lambda"),
+])
+def test_transport_error_is_invoke_error(invoker, monkeypatch, exc):
     def fail(**kwargs):
-        raise EndpointConnectionError(endpoint_url="https://lambda")
+        raise exc
     monkeypatch.setattr(invoker._client(read=False), "invoke", fail)
 
     assert invoker.invoke("create_transaction", {})["error"]["type"] == INVOKE_ERROR

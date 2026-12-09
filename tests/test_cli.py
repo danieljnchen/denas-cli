@@ -36,6 +36,7 @@ def usage_error(result):
     ("DDBCorruptedError", cli.EXIT_FAULT),
     ("InvokeError", cli.EXIT_FAULT),
     ("FunctionError", cli.EXIT_FAULT),
+    ("SetupError", cli.EXIT_USAGE),
     ("DDBTransactionConflictError", cli.EXIT_TRANSIENT),
 ])
 def test_failure_exit_codes(run, error_type, expected):

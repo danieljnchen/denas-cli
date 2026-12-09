@@ -30,7 +30,13 @@ from typing import NamedTuple
 
 from botocore.exceptions import ProfileNotFound
 
-from denas_cli.client import FUNCTION_ERROR, INVOKE_ERROR, Invoker, error
+from denas_cli.client import (
+    FUNCTION_ERROR,
+    INVOKE_ERROR,
+    SETUP_ERROR,
+    Invoker,
+    error,
+)
 from denas_cli.lines import LinesError, parse_line, parse_lines_file
 
 EXIT_OK = 0
@@ -38,7 +44,8 @@ EXIT_OK = 0
 # version, a rule of the books). Fix the request; retrying it unchanged
 # won't help.
 EXIT_REJECTED = 1
-# The command line itself was wrong; nothing was written.
+# Nothing was sent: the command line or the AWS setup (credentials, region,
+# permissions, function name) was wrong.
 EXIT_USAGE = 2
 # No trustworthy answer: transport failure or a server-side fault. A write
 # that fails this way may or may not have been applied.
@@ -884,9 +891,10 @@ def build_parser():
         prog="denas", parents=[common],
         description="Agent-friendly CLI for DENAS, a double-entry ledger. "
                     "Prints one JSON envelope on stdout; exit status 0 ok, 1 "
-                    "rejected by DENAS, 2 usage error, 3 transport or server "
-                    "fault (a write may or may not have been applied), 4 "
-                    "transient conflict (retry unchanged).")
+                    "rejected by DENAS, 2 nothing sent (bad command line or "
+                    "AWS setup), 3 transport or server fault (a write may or "
+                    "may not have been applied), 4 transient conflict (retry "
+                    "unchanged).")
     parser.add_argument("--version", action="version",
                         version=f"%(prog)s {version('denas-cli')}")
     subparsers = parser.add_subparsers(title="commands", metavar="COMMAND",
@@ -928,6 +936,8 @@ def exit_code(envelope):
     if envelope["ok"]:
         return EXIT_OK
     error_type = envelope["error"]["type"]
+    if error_type == SETUP_ERROR:
+        return EXIT_USAGE
     if error_type in FAULT_ERRORS:
         return EXIT_FAULT
     if error_type in TRANSIENT_ERRORS:

@@ -64,7 +64,7 @@ status says what kind of failure it was, and whether a retry is safe:
 | --- | --- | --- |
 | 0 | Success | |
 | 1 | DENAS rejected the request. Fix it; retrying unchanged won't help. | other `DDB*` errors, `InvalidParams`, `UnknownOperation`, `InvalidRequest` |
-| 2 | The command line was invalid, or `--profile` names no profile. Nothing was sent. | `UsageError` |
+| 2 | Nothing was sent: the command line or the AWS setup was wrong. For example, an invalid command line, a `--profile` that names no profile, no credentials or region, an expired SSO session, permission denied, or no such function. | `UsageError`, `SetupError` |
 | 3 | No trustworthy answer: transport failure or server fault. A write may or may not have been applied, so read before retrying it. | `InvokeError`, `FunctionError`, `DDBInternalError`, `DDBCorruptedError` |
 | 4 | Transient contention, already retried by DENAS. Nothing was applied; retry the same request. | `DDBTransactionConflictError` |
 
