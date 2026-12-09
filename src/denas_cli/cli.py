@@ -222,8 +222,8 @@ def default_ledger(args):
     raise UsageError("No ledger: pass --ledger or set DENAS_LEDGER")
 
 
-def add_paging(parser):
-    parser.add_argument("--limit", type=int, help="page size, 1-100 (default: 50)")
+def add_paging(parser, limit_help="page size, 1-100 (default: 50)"):
+    parser.add_argument("--limit", type=int, help=limit_help)
     parser.add_argument("--cursor", help="resume from the cursor a previous page returned")
     parser.add_argument("--all", action="store_true",
                         help="follow cursors and return every item as one page")
@@ -854,16 +854,20 @@ def add_dump(subparsers, common):
         "dump", parents=[common], help="everything in a Ledger, or changed since",
         description="Return everything in the Ledger, or with --since "
                     "everything changed since then, including DELETED "
-                    "Accounts and Transactions. A page may be empty and "
-                    "still have a cursor; keep going until the cursor is "
-                    "null, or use --all. To keep a copy up to date, start "
-                    "each dump a little before the newest updated_at you "
-                    "have, and keep the newest copy of each item by "
-                    "updated_at.")
+                    "Accounts and Transactions. A page holds up to 1 MB of "
+                    "rows, DynamoDB's page size, unless you pass --limit. "
+                    "With --since, the limit counts rows read before the "
+                    "filter, so a page can be short or even empty while the "
+                    "cursor is not null. Keep paging until the cursor is "
+                    "null; --all does that for you. To keep a copy up to "
+                    "date, start each dump a little before the newest "
+                    "updated_at you have, and keep the newest copy of each "
+                    "item by updated_at.")
     add_ledger(parser)
     parser.add_argument("--since", metavar="TIMESTAMP",
                         help="UTC, in the same form as updated_at")
-    add_paging(parser)
+    add_paging(parser, limit_help="rows read per page, 1-100 (default: up to "
+                                  "1 MB of rows, DynamoDB's page size)")
     parser.set_defaults(build=build_dump)
 
 
