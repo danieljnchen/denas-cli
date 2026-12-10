@@ -126,6 +126,9 @@ operations:
         description: {type: string}
         version: *version
 
+  # Every row in the Ledger changed at or after since, tombstones included,
+  # except Account name markers: they are an index of the live Accounts, so
+  # a restore rebuilds them from the Accounts.
   - method: dump_ledger
     paginated: true
     schema:
@@ -240,9 +243,10 @@ operations:
         cleared_accounts: {type: [array, "null"], items: {type: string}}
 
   # With history: true, history is the list of entries, oldest first: each
-  # is {at, creator, version, transaction} for a write, transaction being
-  # the whole Transaction after it, its lines with the Accounts' current
-  # paths; or {at, creator, version, deleted: true} for the delete.
+  # is {at, creator, version, transaction}, transaction being the whole
+  # Transaction after that write, its lines with the Accounts' current
+  # paths. The first entry is the create; a delete's entry holds the
+  # tombstone, with status DELETED.
   - method: get_transaction
     schema:
       type: object
