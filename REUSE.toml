@@ -8,6 +8,7 @@ path = [
     "uv.lock",
     "README.md",
     "CONTRIBUTING.md",
+    "tests/contract/README.md",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Daniel Chen"
