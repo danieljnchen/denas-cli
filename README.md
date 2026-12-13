@@ -49,16 +49,17 @@ operator with access to the table can do. `aws login` sessions work.
 ## Output contract
 
 Every command prints exactly one JSON document on stdout, denas-interface's
-response envelope:
+response envelope, minified onto one line:
 
 ```json
-{"ok": true, "data": {"account_id": "0199f3a1-...", "path": "Expenses:Groceries", "balance": 4500, "total": 12500, ...}}
-{"ok": false, "error": {"type": "DDBAccountStatusError", "message": "..."}}
+{"ok":true,"data":{"account_id":"0199f3a1-...","path":"Expenses:Groceries","balance":4500,"total":12500,...}}
+{"ok":false,"error":{"type":"DDBAccountStatusError","message":"..."}}
 ```
 
 `error.type` is the name of the exception that refused the request.
-Failures on the CLI side use the same shape. `--pretty` indents it. The exit
-status says what kind of failure it was, and whether a retry is safe:
+Failures on the CLI side use the same shape. `--pretty` indents it for
+reading. The exit status says what kind of failure it was, and whether a
+retry is safe:
 
 | Exit | Meaning | `error.type` |
 | --- | --- | --- |
