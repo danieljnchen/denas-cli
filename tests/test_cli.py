@@ -55,14 +55,24 @@ def test_success_prints_envelope(run):
     assert out == envelope
 
 
-def test_output_is_one_line_unless_pretty(run):
-    envelope = {"ok": True, "data": {"a": 1}}
+def test_output_is_minified_unless_pretty(run):
+    envelope = {"ok": True, "data": {"a": 1, "b": [1, 2]}}
 
     _, out, _ = run(["--env", "dev", "invoke", "get_ledger"], [envelope], raw=True)
-    assert out == json.dumps(envelope) + "\n"
+    assert out == '{"ok":true,"data":{"a":1,"b":[1,2]}}\n'
 
     _, out, _ = run(["--env", "dev", "invoke", "get_ledger", "--pretty"], [envelope], raw=True)
     assert out == json.dumps(envelope, indent=2) + "\n"
+    assert out.startswith('{\n  "ok": true,\n')
+
+
+def test_usage_error_output_is_minified(capsys):
+    code = cli.main(["--env", "dev", "invoke", "get_ledger", "--nope"])
+
+    assert code == cli.EXIT_USAGE
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert out.startswith('{"ok":false,"error":{"type":"UsageError","message":')
 
 
 # Configuration

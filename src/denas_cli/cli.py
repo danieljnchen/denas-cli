@@ -5,7 +5,8 @@
 """The denas command line.
 
 Output contract, so agents can drive it without scraping text:
-* stdout is always exactly one JSON document, the denas-interface envelope:
+* stdout is always exactly one JSON document, minified unless --pretty, the
+  denas-interface envelope:
   {"ok": true, "data": ...} or {"ok": false, "error": {"type", "message"}}.
   Failures on the CLI side use the same shape. (--help and --version are the
   exceptions, and print text.)
@@ -129,7 +130,7 @@ def common_options():
     group.add_argument("--region", default=argparse.SUPPRESS,
                        help="AWS region (default: the standard AWS config chain)")
     group.add_argument("--pretty", action="store_true", default=argparse.SUPPRESS,
-                       help="indent the JSON output")
+                       help="indent the JSON output for reading (default: minified)")
     return parser
 
 
@@ -983,7 +984,10 @@ def perform(invoker, request):
 
 
 def emit(envelope, *, pretty=False):
-    print(json.dumps(envelope, indent=2 if pretty else None))
+    if pretty:
+        print(json.dumps(envelope, indent=2))
+    else:
+        print(json.dumps(envelope, separators=(",", ":")))
 
 
 def main(argv=None, *, make_invoker=Invoker):
